@@ -12,6 +12,8 @@ A ideia central:
 """
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -114,7 +116,70 @@ def collect_text_boxes(msp, char_w_factor: float = 0.62) -> list[TextBox]:
             boxes.append(TextBox(ins.x, ins.y, ins.x + w, ins.y + ht, raw, height=h))
         except Exception:
             continue
+    if os.getenv("VISAO_BUSCA_LE_BLOCOS", "0") == "1":
+        boxes.extend(_text_boxes_de_blocos(msp, char_w_factor))
     return boxes
+
+
+def _caixa(raw: str, x: float, y: float, h: float, char_w_factor: float) -> TextBox | None:
+    if not raw or not raw.strip():
+        return None
+    lines = raw.replace("\\P", "\n").split("\n")
+    max_chars = max((len(ln) for ln in lines), default=len(raw))
+    w = max_chars * h * char_w_factor
+    ht = max(len(lines), 1) * h * 1.4
+    return TextBox(x, y, x + w, y + ht, raw, height=h)
+
+
+def _text_boxes_de_blocos(msp, char_w_factor: float, max_nivel: int = 3) -> list[TextBox]:
+    """Textos de dentro de blocos (INSERT), em coordenadas da planta.
+
+    Títulos de detalhe costumam viver dentro de bloco ("DET. DE INSTALAÇÃO DE
+    EXTINTOR" no bloco "DET. EXTINTOR"): lendo só o model space, a busca por
+    âncora nunca os encontrava (38% dos títulos dos elementos no gold IT-03,
+    medido em 26/09). Transforma só a posição e a altura de cada texto pela
+    matriz do INSERT, sem explodir o bloco inteiro, que em planta densa custa caro.
+    """
+    doc = msp.doc
+    saida: list[TextBox] = []
+
+    def varrer(ins, matriz, nivel: int) -> None:
+        try:
+            bloco = doc.blocks.get(ins.dxf.name)
+        except Exception:
+            return
+        if bloco is None:
+            return
+        m = ins.matrix44() if matriz is None else ins.matrix44() @ matriz
+        escala = abs(ins.dxf.get("yscale", 1.0) or 1.0)
+        for a in getattr(ins, "attribs", []):
+            try:
+                p = a.dxf.insert
+                cx = _caixa(a.dxf.text or "", p.x, p.y, float(a.dxf.get("height", 0)) or 1.0, char_w_factor)
+                if cx and not (a.dxf.get("flags", 0) & 1):
+                    saida.append(cx)
+            except Exception:
+                continue
+        for e in bloco:
+            t = e.dxftype()
+            try:
+                if t in ("TEXT", "MTEXT"):
+                    p = m.transform(e.dxf.insert)
+                    if t == "TEXT":
+                        raw, h = e.dxf.text or "", float(e.dxf.get("height", 0)) or 1.0
+                    else:
+                        raw, h = getattr(e.dxf, "text", "") or "", float(e.dxf.get("char_height", 0)) or 1.0
+                    cx = _caixa(raw, p.x, p.y, h * escala, char_w_factor)
+                    if cx:
+                        saida.append(cx)
+                elif t == "INSERT" and nivel < max_nivel:
+                    varrer(e, m, nivel + 1)
+            except Exception:
+                continue
+
+    for ins in msp.query("INSERT"):
+        varrer(ins, None, 1)
+    return saida
 
 
 # ─────────────────────────────────────────────────────────────────────────────
