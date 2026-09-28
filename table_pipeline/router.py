@@ -32,7 +32,7 @@ from .parsed_dwg import (
     cleanup_job,
     cleanup_jobs_antigos,
 )
-from .regra import detect_tables_regra, aggregate_and_render
+from .regra import detect_tables_generico, detect_tables_regra, aggregate_and_render
 from .exceptions import (
     LowQualityDXFError,
     NoTablesDetectedError,
@@ -384,6 +384,9 @@ class DetectRegraRequest(BaseModel):
     keywords: list[str]
     n: int = 3
     min_keywords: int = 1
+    # True: seleção genérica do /tables/extract sobre este job (keywords ignoradas).
+    generico: bool = False
+
 
 
 class TabelaRegraIn(BaseModel):
@@ -465,9 +468,12 @@ async def detect_regra_endpoint(body: DetectRegraRequest):
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="job_id não encontrado ou expirado")
 
-    tables = detect_tables_regra(
-        parsed, body.keywords, n=body.n, min_keywords=body.min_keywords
-    )
+    if body.generico:
+        tables = detect_tables_generico(parsed, n=body.n)
+    else:
+        tables = detect_tables_regra(
+            parsed, body.keywords, n=body.n, min_keywords=body.min_keywords
+        )
     return {
         "regra": body.regra,
         "tabelas": [
