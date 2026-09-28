@@ -388,6 +388,13 @@ class DetectRegraRequest(BaseModel):
     generico: bool = False
 
 
+# Desenho aberto no /tables/parse, guardado até o /tables/render-final do mesmo job
+# para não ler o DXF duas vezes. Só o último job: um desenho grande ocupa mais de 1 GB
+# e o fluxo é parse, buscas e render em sequência. Worker que não tem o job em memória
+# (outro processo, ou job mais antigo) relê do disco como antes.
+_REUSA_DOC = os.getenv("VISAO_REUSA_DOC", "0") == "1"
+_doc_em_memoria: dict = {}
+
 
 class TabelaRegraIn(BaseModel):
     """Uma tabela como devolvida por /tables/detect-regra — usada de volta
@@ -452,6 +459,9 @@ async def parse_endpoint(
         return _resposta_informativa("qualidade_baixa", e.qualidade, e.motivo)
 
     save_parsed_dwg(parsed, job_id)
+    if _REUSA_DOC:
+        _doc_em_memoria.clear()
+        _doc_em_memoria[job_id] = doc
     return {"job_id": job_id, "qualidade": parsed.qualidade, "motivo": parsed.motivo}
 
 
@@ -513,7 +523,9 @@ async def render_final_endpoint(body: RenderFinalRequest):
     """
     try:
         parsed = load_parsed_dwg(body.job_id)
-        doc, _ = recover.readfile(dxf_path_for_job(body.job_id))
+        doc = _doc_em_memoria.pop(body.job_id, None)
+        if doc is None:
+            doc, _ = recover.readfile(dxf_path_for_job(body.job_id))
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="job_id não encontrado ou expirado")
 
