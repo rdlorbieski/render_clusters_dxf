@@ -705,6 +705,74 @@ def render_region(
     return True
 
 
+def _tocam(a, b) -> bool:
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def render_regions_grouped(
+    doc,
+    pedidos: list[tuple[tuple[float, float, float, float], int, Configuration]],
+    *,
+    max_px: int = 4000,
+    bg_color: str = "#ffffff",
+    bbox_cache: "bbox.Cache | None" = None,
+) -> list[bytes | None]:
+    """Renderiza várias regiões, desenhando uma vez cada grupo de regiões que se tocam.
+
+    Cada pedido é (região, dpi, config) e sai com a janela e a resolução próprias, como
+    em :func:`render_overview_with_rects` sem retângulos. O caro é o ezdxf transformar
+    as entidades (blocos expandidos) em artistas do matplotlib; regiões de recorte
+    vizinhas se sobrepõem muito e repetiam esse trabalho imagem por imagem. Aqui ele é
+    feito uma vez por grupo e cada imagem é só uma nova rasterização da mesma figura.
+    Medido em 014889: 18 imagens em 3 grupos, 56,9 s para 19,7 s, no máximo 0,01% de
+    pixels diferentes. O grupo usa a config do primeiro pedido (a espessura mínima de
+    linha muda pouco entre regiões e não apareceu nos pixels).
+
+    Returns:
+        Uma entrada por pedido: PNG em bytes, ou None se a região ficou vazia.
+    """
+    import io
+
+    msp = doc.modelspace()
+    grupos: list[list[int]] = []
+    for i, (regiao, _, _) in enumerate(pedidos):
+        juntos = [g for g in grupos if any(_tocam(regiao, pedidos[j][0]) for j in g)]
+        grupos = [g for g in grupos if all(g is not x for x in juntos)]
+        grupos.append([i] + [j for g in juntos for j in g])
+
+    saida: list[bytes | None] = [None] * len(pedidos)
+    for grupo in grupos:
+        regioes = [pedidos[j][0] for j in grupo]
+        uniao = (min(r[0] for r in regioes), min(r[1] for r in regioes),
+                 max(r[2] for r in regioes), max(r[3] for r in regioes))
+        entidades = filter_entities_by_bbox(msp, uniao, cache=bbox_cache)
+        if not entidades:
+            continue
+        fig = _MplFigure()
+        ax = fig.add_subplot(1, 1, 1)
+        Frontend(RenderContext(doc), MatplotlibBackend(ax), config=pedidos[grupo[0]][2]).draw_entities(
+            entidades, filter_func=_no_fill_filter)
+        ax.set_aspect("equal", adjustable="box")
+        ax.set_axis_off()
+        fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+        fig.patch.set_facecolor(bg_color)
+        for j in grupo:
+            (rx0, ry0, rx1, ry1), dpi, _ = pedidos[j]
+            rw, rh = rx1 - rx0, ry1 - ry0
+            # Mesma regra do render individual: região sem entidade não vira imagem.
+            if rw <= 0 or rh <= 0 or not filter_entities_by_bbox(msp, pedidos[j][0], cache=bbox_cache):
+                continue
+            eff_dpi = max(min(dpi, int(max_px * 72 / max(rw, rh))), 20)
+            fig.set_size_inches(rw / 72.0, rh / 72.0)
+            ax.set_xlim(rx0, rx1)
+            ax.set_ylim(ry0, ry1)
+            buf = io.BytesIO()
+            fig.savefig(buf, dpi=eff_dpi, bbox_inches=None, pad_inches=0, facecolor=bg_color, format="png")
+            saida[j] = buf.getvalue()
+        fig.clf()
+    return saida
+
+
 # Paleta de cores para os retângulos de overlay (ciclada por índice).
 _RECT_COLORS = ["#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4",
                 "#46f0f0", "#f032e6", "#bcf60c", "#fabebe", "#008080"]

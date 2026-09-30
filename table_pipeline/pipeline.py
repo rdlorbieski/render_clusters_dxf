@@ -542,6 +542,37 @@ def _regiao_capada(doc, bbox, raio, max_ent, cache):
     return tuple(bbox[i] + lo * (alvo[i] - bbox[i]) for i in range(4))
 
 
+def _render_um(doc, region, dpi, config, bbox_cache) -> bytes | None:
+    """Uma região, pelo caminho de sempre (arquivo temporário)."""
+    import os
+    import tempfile
+    from dxf_render import render_overview_with_rects
+
+    png_path = tempfile.mktemp(suffix=".png")
+    try:
+        ok = render_overview_with_rects(
+            doc,
+            rects=[],
+            output_path=png_path,
+            region=region,
+            dpi=dpi,
+            max_px=MAX_OUTPUT_PX,
+            config=config,
+            bbox_cache=bbox_cache,
+            verbose=False,
+        )
+        if not ok:
+            return None
+        with open(png_path, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            if os.path.exists(png_path):
+                os.unlink(png_path)
+        except OSError:
+            pass
+
+
 def render_tables(doc, result: PipelineResult) -> list[dict]:
     """Renderiza cada tabela do resultado em alta resolução.
 
@@ -553,9 +584,8 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
         text_height, dpi, bbox, keywords}.
     """
     import os
-    import tempfile
     from ezdxf import bbox
-    from dxf_render import build_config, suggest_lineweight, render_overview_with_rects
+    from dxf_render import build_config, suggest_lineweight
     from ezdxf.addons.drawing.config import ColorPolicy
 
     if not result.tables:
@@ -592,7 +622,8 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
     raio_th = float(os.getenv("VISAO_REGIAO_RAIO_TH", "0") or 0)
     regiao_max_ent = int(os.getenv("VISAO_REGIAO_MAX_ENTIDADES", "8000") or 8000)
 
-    for i, t in enumerate(result.tables, 1):
+    pedidos = []
+    for t in result.tables:
         x0, y0, x1, y1 = t.bbox
         region = (x0 - pad, y0 - pad, x1 + pad, y1 + pad)
         local_h_regiao = t.text_height if t.text_height > 0 else result.text_height
@@ -604,35 +635,23 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
         config = build_config(
             color_policy=color_policy, min_lineweight=suggest_lineweight(side_ref, 200)
         )
-
         # DPI dinâmico por tabela (altura do texto desta tabela)
         local_h = t.text_height if t.text_height > 0 else result.text_height
-        dpi = legible_dpi(local_h)
+        pedidos.append((region, legible_dpi(local_h), config))
 
-        png_path = tempfile.mktemp(suffix=".png")
-        try:
-            ok = render_overview_with_rects(
-                doc,
-                rects=[],
-                output_path=png_path,
-                region=region,
-                dpi=dpi,
-                max_px=MAX_OUTPUT_PX,
-                config=config,
-                bbox_cache=bbox_cache,
-                verbose=False,
-            )
-            if not ok:
-                continue
-            with open(png_path, "rb") as f:
-                png = f.read()
-        finally:
-            try:
-                if os.path.exists(png_path):
-                    os.unlink(png_path)
-            except OSError:
-                pass
+    if os.getenv("VISAO_RENDER_AGRUPADO", "0") == "1":
+        # Regiões vizinhas se sobrepõem muito: desenhar cada grupo uma vez (nota 033
+        # do trem-api, medida de tempo da etapa 3).
+        from dxf_render import render_regions_grouped
 
+        pngs = render_regions_grouped(doc, pedidos, max_px=MAX_OUTPUT_PX, bbox_cache=bbox_cache)
+    else:
+        pngs = [_render_um(doc, region, dpi, config, bbox_cache) for region, dpi, config in pedidos]
+
+    for i, (t, (region, dpi, _), png) in enumerate(zip(result.tables, pedidos, pngs), 1):
+        if png is None:
+            continue
+        local_h = t.text_height if t.text_height > 0 else result.text_height
         name = f"tabela_{i:02d}_score{t.score:.0f}_kw{t.keyword_count}.png"
         out.append(
             {

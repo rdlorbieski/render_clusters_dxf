@@ -69,6 +69,31 @@ def detect_tables_regra(
     return _select_diverse(tables, n)
 
 
+def detect_tables_generico(
+    parsed: ParsedDWG,
+    *,
+    n: int = 5,
+    roi_margin_factor: float = 60.0,
+    group_factor: float = 25.0,
+) -> list[Table]:
+    """A mesma seleção do /tables/extract (palavras PSCIP genéricas, bônus e piso de
+    duas batidas), feita sobre o ParsedDWG do /tables/parse.
+
+    O extract reconverte o DWG e relê o desenho inteiro só para chegar aos mesmos
+    textos e segmentos que o parse já tem; ler o DXF é a fase mais cara do serviço.
+    """
+    tables = _detect_tables_core(
+        parsed.text_boxes,
+        parsed.segments,
+        parsed.text_height,
+        parsed.cell,
+        parsed.gap_cells,
+        roi_margin_factor=roi_margin_factor,
+        group_factor=group_factor,
+    )
+    return _select_diverse(tables, n)
+
+
 def aggregate_and_render(
     doc,
     resultados_por_regra: dict[str, list[Table]],
