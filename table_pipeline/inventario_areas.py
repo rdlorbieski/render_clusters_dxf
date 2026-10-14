@@ -16,11 +16,19 @@ _DECIMAL = re.compile(r"(?<!\d)(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?!\d)")
 _NUMBER_ONLY = re.compile(r"^(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?:\s*M2)?$")
 _BOARD = re.compile(r"\bQUADRO\s+(?:DE|DAS?|RESUMO\s+DE)\s+AREAS?\b")
 _TITLE = re.compile(r"^PLANTA\b.*\b(BAIXA|PAVIMENTO|COBERTURA|TERREO|SUBSOLO|MEZANINO|GALPAO|SEDE)\b")
+_AREA_LABEL = re.compile(r"\bAREA\s*[:=\-]?\s*\.*\s*((?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2})\s*M2\b")
+_ROW_NUMBER = re.compile(r"^((?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2})\s*(M2)?$")
+_TITLE_PREFIX = re.compile(r"^PLANTA\s+(?:(?:BAIXA|DO|DA|DE)\s*)*")
+_TRAILING_META = re.compile(r"\b(?:ESCALA|ESC\.?|AREA)\b.*$")
+_STOPWORDS = frozenset({"DO", "DA", "DE", "DOS", "DAS"})
 
 
 def normalize_cad_text(raw: str) -> str:
     """Retira formatação MTEXT preservando números, separadores e palavras."""
-    text = raw.replace("\\P", " ").replace("\\p", " ")
+    # \p inicia propriedades de parágrafo terminadas em ';'. Remover só o
+    # marcador antes deixava códigos como xsm1; no início do título.
+    text = re.sub(r"\\p[^;]*;", " ", raw)
+    text = text.replace("\\P", " ")
     text = re.sub(r"\\[A-Za-z][^;]*;", " ", text)
     text = text.replace("{", " ").replace("}", " ")
     text = "".join(
@@ -32,6 +40,104 @@ def normalize_cad_text(raw: str) -> str:
 
 def _to_decimal(text: str) -> float:
     return float(text.replace(".", "").replace(",", "."))
+
+
+def _identity(text: str, *, title: bool = False) -> str:
+    if title:
+        text = _TITLE_PREFIX.sub("", text)
+        text = _TRAILING_META.sub("", text)
+    return " ".join(word for word in re.findall(r"[A-Z0-9]+", text) if word not in _STOPWORDS)
+
+
+def _area_in_title(box, boxes) -> tuple[float | None, list[float] | None]:
+    normalized = normalize_cad_text(box.text)
+    match = _AREA_LABEL.search(normalized)
+    if match:
+        return _to_decimal(match.group(1)), [box.x_min, box.y_min, box.x_max, box.y_max]
+    # Alguns títulos têm a área como outro TEXT logo abaixo. A palavra AREA
+    # precisa estar na mesma coluna, para não capturar uma linha do quadro.
+    nearby = []
+    for other in boxes:
+        if other is box:
+            continue
+        text = normalize_cad_text(other.text)
+        if not (match := _AREA_LABEL.search(text)):
+            continue
+        if (abs(other.x_min - box.x_min) <= 10 * box.height
+                and 0 <= box.y_min - other.y_min <= 8 * box.height):
+            nearby.append((_to_decimal(match.group(1)), other))
+    if len(nearby) != 1:
+        # Em algumas pranchas, "AREA" e o número são duas entidades TEXT na
+        # mesma linha sob o título. Exige ambos alinhados para não pegar a
+        # primeira área numérica de outro quadro.
+        labels = [other for other in boxes
+                  if normalize_cad_text(other.text) == "AREA"
+                  and abs(other.x_min - box.x_min) <= 20 * box.height
+                  and 0 <= box.y_min - other.y_min <= 8 * box.height]
+        if len(labels) != 1:
+            return None, None
+        label = labels[0]
+        values = []
+        for other in boxes:
+            text = normalize_cad_text(other.text)
+            if not (match := _ROW_NUMBER.fullmatch(text)):
+                continue
+            if (label.x_min < other.x_min <= label.x_min + 20 * box.height
+                    and abs(other.y_min - label.y_min) <= box.height):
+                values.append((_to_decimal(match.group(1)), other))
+        if len(values) != 1:
+            return None, None
+        value, other = values[0]
+        return value, [other.x_min, other.y_min, other.x_max, other.y_max]
+    value, other = nearby[0]
+    return value, [other.x_min, other.y_min, other.x_max, other.y_max]
+
+
+def _board_rows(boxes) -> list[dict]:
+    """Lê linhas explícitas sob cada cabeçalho, sem inferir folha ou vista."""
+    rows = []
+    for heading in boxes:
+        if not _BOARD.search(normalize_cad_text(heading.text)):
+            continue
+        h = heading.height
+        local = [box for box in boxes if
+                 heading.x_min - 25*h <= box.x_min <= heading.x_min + 60*h
+                 and heading.y_min - 25*h <= box.y_min <= heading.y_min + 5*h]
+        unit_header = any(
+            (text := normalize_cad_text(box.text)) in {"M2", "(M2)"}
+            or "AREA (M2)" in text
+            for box in local if box.y_min >= heading.y_min - 5*h
+        )
+        values = []
+        labels = []
+        for box in local:
+            text = normalize_cad_text(box.text)
+            if match := _ROW_NUMBER.fullmatch(text):
+                values.append((box, _to_decimal(match.group(1)), bool(match.group(2))))
+            elif (box is not heading and 0 < len(text) <= 80
+                  and not _BOARD.search(text) and not _DECIMAL.search(text)
+                  and not text.startswith(("AREA", "M2", "(M2)"))):
+                labels.append((box, text))
+        for label, text in labels:
+            cells = [(box, value, explicit) for box, value, explicit in values
+                     if box.x_min > label.x_min
+                     and abs(box.y_min - label.y_min) <= h * 0.75]
+            if not cells or not (unit_header or all(explicit for _, _, explicit in cells)):
+                continue
+            # A soma é válida só para as células alinhadas desta linha, nunca
+            # para a primeira ocorrência numérica do quadro.
+            rows.append({
+                "label": text,
+                "identity": _identity(text),
+                "values_m2": [value for _, value, _ in cells],
+                "total_m2": round(sum(value for _, value, _ in cells), 2),
+                "label_bbox_dxf": [label.x_min, label.y_min, label.x_max, label.y_max],
+                "cell_bboxes_dxf": [[box.x_min, box.y_min, box.x_max, box.y_max]
+                                    for box, _, _ in cells],
+                "board_heading_bbox_dxf": [heading.x_min, heading.y_min,
+                                           heading.x_max, heading.y_max],
+            })
+    return rows
 
 
 def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
@@ -76,8 +182,40 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
             "source_handle": None,
             "sheet_id": None,
         })
+    rows = _board_rows(parsed.text_boxes)
+    relations = []
+    for candidate in candidates:
+        if candidate["kind"] != "TITLE":
+            continue
+        title_box = next((box for box in parsed.text_boxes
+                          if [box.x_min, box.y_min, box.x_max, box.y_max]
+                          == candidate["bbox_dxf"] and box.text == candidate["raw_text"]), None)
+        if title_box is None:
+            continue
+        identity = _identity(candidate["normalized_text"], title=True)
+        value, value_bbox = _area_in_title(title_box, parsed.text_boxes)
+        matching = [row for row in rows if row["identity"] == identity and identity]
+        if value is None or not matching:
+            status = "UNRESOLVED"
+        elif len({row["total_m2"] for row in matching}) != 1:
+            status = "AMBIGUOUS"
+        elif abs(value - matching[0]["total_m2"]) <= 0.01:
+            status = "OBSERVED_MATCH"
+        else:
+            status = "OBSERVED_DIVERGENCE"
+        relations.append({
+            "title": candidate["normalized_text"],
+            "identity": identity,
+            "title_area_m2": value,
+            "title_area_bbox_dxf": value_bbox,
+            "matching_board_rows": matching,
+            "status": status,
+            "sheet_id": None,
+        })
     return {
         "coverage": "UNKNOWN",
         "truncated": truncated,
         "candidates": candidates,
+        "board_rows": rows,
+        "observed_relations": relations,
     }
