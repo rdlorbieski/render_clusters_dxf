@@ -32,6 +32,7 @@ from .parsed_dwg import (
     cleanup_job,
     cleanup_jobs_antigos,
 )
+from .inventario_areas import inventory_area_candidates
 from .regra import detect_tables_generico, detect_tables_regra, aggregate_and_render
 from .exceptions import (
     LowQualityDXFError,
@@ -463,6 +464,19 @@ async def parse_endpoint(
         _doc_em_memoria.clear()
         _doc_em_memoria[job_id] = doc
     return {"job_id": job_id, "qualidade": parsed.qualidade, "motivo": parsed.motivo}
+
+
+@router.get(
+    "/tables/inventario-areas/{job_id}",
+    summary="Candidatos espaciais de títulos, quadros e áreas do job",
+)
+async def inventory_areas_endpoint(job_id: str):
+    """Expõe candidatos, sem afirmar cobertura completa ou correspondência."""
+    try:
+        parsed = load_parsed_dwg(job_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="job_id não encontrado ou expirado")
+    return {"job_id": job_id, **inventory_area_candidates(parsed)}
 
 
 @router.post(
