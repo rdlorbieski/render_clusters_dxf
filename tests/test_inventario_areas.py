@@ -103,6 +103,24 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         self.assertEqual(relation["title_area_m2"], 2058.0)
         self.assertEqual(relation["status"], "UNRESOLVED")
 
+    def test_coluna_total_nao_e_somada_as_parcelas(self):
+        parsed = ParsedDWG(
+            qualidade="alta", motivo="", text_height=30, cell=30, gap_cells=2,
+            text_boxes=[
+                TextBox(4000, 2000, 4500, 2050, "PLANTA BAIXA - SUBSOLO ÁREA: 914,59 M²", 50),
+                TextBox(900, 2100, 1200, 2140, "QUADRO DE ÁREAS", 35),
+                TextBox(800, 1950, 900, 1980, "SUBSOLO", 30),
+                TextBox(920, 1957, 1020, 1987, "719,84M²", 30),
+                TextBox(1100, 1957, 1200, 1987, "194,75M²", 30),
+                TextBox(1300, 1957, 1400, 1987, "914,59M²", 30),
+            ],
+        )
+        relation = inventory_area_candidates(parsed)["observed_relations"][0]
+        self.assertEqual(relation["status"], "OBSERVED_MATCH")
+        row = relation["matching_board_rows"][0]
+        self.assertEqual(row["aggregation"], "EXPLICIT_TOTAL")
+        self.assertEqual(row["total_m2"], 914.59)
+
 
 if __name__ == "__main__":
     unittest.main()

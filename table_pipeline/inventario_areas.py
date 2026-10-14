@@ -124,13 +124,23 @@ def _board_rows(boxes) -> list[dict]:
                      and abs(box.y_min - label.y_min) <= h * 0.75]
             if not cells or not (unit_header or all(explicit for _, _, explicit in cells)):
                 continue
+            cells.sort(key=lambda cell: cell[0].x_min)
+            numbers = [value for _, value, _ in cells]
+            if len(numbers) > 1 and abs(sum(numbers[:-1]) - numbers[-1]) <= 0.01:
+                total = numbers[-1]
+                aggregation = "EXPLICIT_TOTAL"
+            else:
+                total = sum(numbers)
+                aggregation = "SUM_COMPONENTS"
             # A soma é válida só para as células alinhadas desta linha, nunca
-            # para a primeira ocorrência numérica do quadro.
+            # para a primeira ocorrência numérica do quadro. Quando a última
+            # coluna já é o total das anteriores, não a somamos duas vezes.
             rows.append({
                 "label": text,
                 "identity": _identity(text),
-                "values_m2": [value for _, value, _ in cells],
-                "total_m2": round(sum(value for _, value, _ in cells), 2),
+                "values_m2": numbers,
+                "total_m2": round(total, 2),
+                "aggregation": aggregation,
                 "label_bbox_dxf": [label.x_min, label.y_min, label.x_max, label.y_max],
                 "cell_bboxes_dxf": [[box.x_min, box.y_min, box.x_max, box.y_max]
                                     for box, _, _ in cells],
