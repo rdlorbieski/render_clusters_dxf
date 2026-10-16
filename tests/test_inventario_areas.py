@@ -30,6 +30,47 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         self.assertEqual(sheet_for_point(1100, 100, sheets), sheets[1]["sheet_id"])
         self.assertIsNone(sheet_for_point(900, 100, sheets))
 
+    def test_molduras_fechadas_com_carimbos_distintos(self):
+        doc = ezdxf.new()
+        model = doc.modelspace()
+        for offset in (0, 1200):
+            model.add_lwpolyline([(offset, 0), (offset + 1000, 0),
+                                  (offset + 1000, 700), (offset, 700)], close=True)
+            model.add_text("TAMANHO FOLHA", dxfattribs={"insert": (offset + 900, 70)})
+
+        sheets = model_frames(doc)
+
+        self.assertEqual(len(sheets), 2)
+        self.assertEqual(sheet_for_point(100, 400, sheets), sheets[0]["sheet_id"])
+        self.assertEqual(sheet_for_point(1300, 400, sheets), sheets[1]["sheet_id"])
+        self.assertIsNone(sheet_for_point(1100, 400, sheets))
+
+    def test_molduras_compostas_por_quatro_lines(self):
+        doc = ezdxf.new()
+        model = doc.modelspace()
+        for offset, number in ((0, "01/02"), (1200, "02/02")):
+            points = [(offset, 0), (offset + 1000, 0),
+                      (offset + 1000, 700), (offset, 700)]
+            for a, b in zip(points, points[1:] + points[:1]):
+                model.add_line(a, b, dxfattribs={"layer": "MOLDURA"})
+            model.add_text(f"FOLHA {number}", dxfattribs={"insert": (offset + 900, 70)})
+
+        sheets = model_frames(doc)
+
+        self.assertEqual(len(sheets), 2)
+        self.assertEqual([len(sheet["source_handles"]) for sheet in sheets], [4, 4])
+        self.assertEqual(sheet_for_point(300, 350, sheets), sheets[0]["sheet_id"])
+
+    def test_quadro_que_cobre_duas_folhas_nao_vira_folha(self):
+        doc = ezdxf.new()
+        model = doc.modelspace()
+        model.add_lwpolyline([(0, 0), (2400, 0), (2400, 900), (0, 900)], close=True)
+        for x in (850, 2050):
+            model.add_lwpolyline([(x, 50), (x + 100, 50), (x + 100, 130), (x, 130)], close=True)
+            model.add_text("FOLHA:", dxfattribs={"insert": (x + 80, 80)})
+
+        self.assertEqual(model_frames(doc), [])
+
     def test_proveniencia_sobrevive_serializacao_do_job(self):
         parsed = ParsedDWG(
             qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
