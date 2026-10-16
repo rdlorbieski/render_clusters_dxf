@@ -13,8 +13,9 @@ _FOLIO = re.compile(
 )
 
 
-def _markers(model, hidden: set[str]) -> list[dict]:
+def _markers(model, hidden: set[str]) -> tuple[list[dict], list[tuple[float, float]]]:
     markers = []
+    text_points = []
     seen = set()
     for entity in model:
         if entity.dxf.get("layer", "0") in hidden:
@@ -31,11 +32,12 @@ def _markers(model, hidden: set[str]) -> list[dict]:
             if kind == "ATTRIB" and item.dxf.get("flags", 0) & 1:
                 continue
             try:
+                point = item.dxf.insert
+                text_points.append((point.x, point.y))
                 raw = item.plain_text() if kind == "MTEXT" else item.dxf.text
                 label = " ".join((raw or "").split())
                 if not _FOLIO.fullmatch(label):
                     continue
-                point = item.dxf.insert
                 key = (round(point.x, 2), round(point.y, 2))
                 if key in seen:
                     continue
@@ -44,7 +46,7 @@ def _markers(model, hidden: set[str]) -> list[dict]:
                                 "label": label})
             except (AttributeError, ValueError, TypeError):
                 continue
-    return markers
+    return markers, text_points
 
 
 def _rectangle_from_poly(entity) -> tuple[float, float, float, float] | None:
@@ -149,7 +151,7 @@ def geometric_model_frames(doc) -> list[dict]:
     """
     model = doc.modelspace()
     hidden = {layer.dxf.name for layer in doc.layers if layer.is_off() or layer.is_frozen()}
-    markers = _markers(model, hidden)
+    markers, text_points = _markers(model, hidden)
     if len(markers) < 2:
         return []
     widths = _minimum_widths(markers)
@@ -175,6 +177,11 @@ def geometric_model_frames(doc) -> list[dict]:
     for handle, options in by_marker.items():
         bounds, sources = max(options, key=lambda pair: (pair[0][2] - pair[0][0])
                               * (pair[0][3] - pair[0][1]))
+        x0, y0, x1, y1 = bounds
+        # Uma célula do carimbo também pode ser retangular. Folha com pouco
+        # conteúdo legível continua desconhecida até haver outra prova.
+        if sum(x0 <= x <= x1 and y0 <= y <= y1 for x, y in text_points) < 30:
+            continue
         frames.append({
             "sheet_id": f"MODEL_GEOMETRY:{handle}",
             "source_handle": handle,

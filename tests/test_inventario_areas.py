@@ -37,6 +37,8 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
             model.add_lwpolyline([(offset, 0), (offset + 1000, 0),
                                   (offset + 1000, 700), (offset, 700)], close=True)
             model.add_text("TAMANHO FOLHA", dxfattribs={"insert": (offset + 900, 70)})
+            for index in range(35):
+                model.add_text(f"ITEM {index}", dxfattribs={"insert": (offset + 80, 150 + index * 12)})
 
         sheets = model_frames(doc)
 
@@ -54,6 +56,8 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
             for a, b in zip(points, points[1:] + points[:1]):
                 model.add_line(a, b, dxfattribs={"layer": "MOLDURA"})
             model.add_text(f"FOLHA {number}", dxfattribs={"insert": (offset + 900, 70)})
+            for index in range(35):
+                model.add_text(f"ITEM {index}", dxfattribs={"insert": (offset + 80, 150 + index * 12)})
 
         sheets = model_frames(doc)
 
@@ -68,6 +72,16 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         for x in (850, 2050):
             model.add_lwpolyline([(x, 50), (x + 100, 50), (x + 100, 130), (x, 130)], close=True)
             model.add_text("FOLHA:", dxfattribs={"insert": (x + 80, 80)})
+
+        self.assertEqual(model_frames(doc), [])
+
+    def test_celula_do_carimbo_sem_conteudo_nao_vira_folha(self):
+        doc = ezdxf.new()
+        model = doc.modelspace()
+        for offset in (0, 1200):
+            model.add_lwpolyline([(offset, 0), (offset + 1000, 0),
+                                  (offset + 1000, 700), (offset, 700)], close=True)
+            model.add_text("FOLHA:", dxfattribs={"insert": (offset + 900, 70)})
 
         self.assertEqual(model_frames(doc), [])
 
