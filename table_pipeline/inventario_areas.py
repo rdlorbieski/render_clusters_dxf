@@ -15,6 +15,7 @@ from .parsed_dwg import ParsedDWG
 _DECIMAL = re.compile(r"(?<!\d)(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?!\d)")
 _NUMBER_ONLY = re.compile(r"^(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?:\s*M2)?$")
 _BOARD = re.compile(r"\bQUADRO\s+(?:DE|DAS?|RESUMO\s+DE)\s+AREAS?\b")
+_COMPARTMENT_BOARD = re.compile(r"\bCOMPARTIMENTAD[AO]S?\b")
 _TITLE = re.compile(r"^PLANTA\b.*\b(BAIXA|PAVIMENTO|COBERTURA|TERREO|SUBSOLO|MEZANINO|GALPAO|SEDE)\b")
 _AREA_LABEL = re.compile(
     r"\b(?:AREA\s*[:=\-]?\s*\.*|A\.?C\.?\s*[:=]\s*)"
@@ -22,7 +23,7 @@ _AREA_LABEL = re.compile(
 )
 _ROW_NUMBER = re.compile(r"^((?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2})\s*(M2)?$")
 _TITLE_PREFIX = re.compile(r"^PLANTA\s+(?:(?:BAIXA|DO|DA|DE)\s*)*")
-_TRAILING_META = re.compile(r"\b(?:ESCALA|ESC\.?|AREA)\b.*$")
+_TRAILING_META = re.compile(r"\b(?:ESCALA|ESC\.?|AREA|A\.?C\.?)\b.*$")
 _STOPWORDS = frozenset({"DO", "DA", "DE", "DOS", "DAS"})
 
 
@@ -102,8 +103,11 @@ def _board_rows(boxes) -> list[dict]:
     """Lê linhas explícitas sob cada cabeçalho, sem inferir folha ou vista."""
     rows = []
     for heading in boxes:
-        if not _BOARD.search(normalize_cad_text(heading.text)):
+        heading_text = normalize_cad_text(heading.text)
+        if not _BOARD.search(heading_text):
             continue
+        board_type = ("COMPARTMENTED_AREAS" if _COMPARTMENT_BOARD.search(heading_text)
+                      else "PSCIP_AREAS")
         h = heading.height
         local = [box for box in boxes if
                  heading.x_min - 25*h <= box.x_min <= heading.x_min + 60*h
@@ -154,6 +158,7 @@ def _board_rows(boxes) -> list[dict]:
                 "board_heading_bbox_dxf": [heading.x_min, heading.y_min,
                                            heading.x_max, heading.y_max],
                 "board_heading_source_handle": heading.source_handle,
+                "board_type": board_type,
                 "sheet_id": label.sheet_id if label.sheet_id
                 and heading.sheet_id == label.sheet_id
                 and all(box.sheet_id == label.sheet_id for box, _, _ in cells)
@@ -218,7 +223,10 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
             continue
         identity = _identity(candidate["normalized_text"], title=True)
         value, value_bbox, value_handle = _area_in_title(title_box, boxes)
-        same_name = [row for row in rows if row["identity"] == identity and identity]
+        same_name = [row for row in rows if row["identity"] == identity and identity
+                     and row["board_type"] == "PSCIP_AREAS"]
+        compartmented = [row for row in rows if row["identity"] == identity and identity
+                         and row["board_type"] == "COMPARTMENTED_AREAS"]
         same_sheet = [row for row in same_name if candidate["sheet_id"]
                       and row["sheet_id"] == candidate["sheet_id"]]
         if not same_name or not candidate["sheet_id"] or any(
@@ -247,6 +255,7 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
             "title_source_handle": title_box.source_handle,
             "title_area_source_handle": value_handle,
             "matching_board_rows": same_name,
+            "compartmented_board_rows": compartmented,
             "sheet_relation": sheet_relation,
             "status": status,
             "sheet_id": candidate["sheet_id"],

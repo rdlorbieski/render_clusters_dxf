@@ -83,6 +83,26 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         self.assertEqual(len(result["observed_relations"]), 1)
         self.assertEqual(result["observed_relations"][0]["title_area_m2"], 90.0)
 
+    def test_quadro_de_areas_compartimentadas_nao_substitui_quadro_geral(self):
+        parsed = ParsedDWG(
+            qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
+            text_boxes=[
+                TextBox(400, 200, 700, 220, "PLANTA BAIXA - 5º PAVIMENTO Ac= 174,45 m²"),
+                TextBox(100, 260, 200, 270, "QUADRO DE ÁREAS"),
+                TextBox(100, 250, 109, 260, "5º PAVIMENTO"),
+                TextBox(110, 250, 120, 260, "173,16M²"),
+                TextBox(900, 260, 1100, 270, "QUADRO DE ÁREAS COMPARTIMENTADAS"),
+                TextBox(900, 250, 909, 260, "5º PAVIMENTO"),
+                TextBox(910, 250, 920, 260, "17,59M²"),
+            ],
+        )
+
+        relation = inventory_area_candidates(parsed)["observed_relations"][0]
+
+        self.assertEqual(relation["status"], "OBSERVED_DIVERGENCE")
+        self.assertEqual([row["total_m2"] for row in relation["matching_board_rows"]], [173.16])
+        self.assertEqual([row["total_m2"] for row in relation["compartmented_board_rows"]], [17.59])
+
     def test_propriedade_de_paragrafo_mtext_nao_vira_prefixo_do_titulo(self):
         raw = "\\pxsm1;{\\H0.64x;PLANTA BAIXA - SUBSOLO\\PÁREA: 1.350,21 m²}"
         self.assertEqual(normalize_cad_text(raw), "PLANTA BAIXA - SUBSOLO AREA: 1.350,21 M2")
