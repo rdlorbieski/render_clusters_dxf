@@ -1,7 +1,7 @@
 """Candidatos espaciais de títulos, quadros e áreas no texto lido do Model.
 
-Este primeiro corte informa posição e conteúdo. Não associa folhas nem conclui
-conformidade: Layout, OLE e relações entre vistas continuam desconhecidos.
+Molduras explícitas podem identificar a folha. Cobertura, Layout, OLE e relações
+entre vistas continuam desconhecidos, portanto nenhuma relação decide conformidade.
 """
 
 from __future__ import annotations
@@ -49,11 +49,11 @@ def _identity(text: str, *, title: bool = False) -> str:
     return " ".join(word for word in re.findall(r"[A-Z0-9]+", text) if word not in _STOPWORDS)
 
 
-def _area_in_title(box, boxes) -> tuple[float | None, list[float] | None]:
+def _area_in_title(box, boxes) -> tuple[float | None, list[float] | None, str | None]:
     normalized = normalize_cad_text(box.text)
     match = _AREA_LABEL.search(normalized)
     if match:
-        return _to_decimal(match.group(1)), [box.x_min, box.y_min, box.x_max, box.y_max]
+        return _to_decimal(match.group(1)), [box.x_min, box.y_min, box.x_max, box.y_max], box.source_handle
     # Alguns títulos têm a área como outro TEXT logo abaixo. A palavra AREA
     # precisa estar na mesma coluna, para não capturar uma linha do quadro.
     nearby = []
@@ -75,7 +75,7 @@ def _area_in_title(box, boxes) -> tuple[float | None, list[float] | None]:
                   and abs(other.x_min - box.x_min) <= 20 * box.height
                   and 0 <= box.y_min - other.y_min <= 8 * box.height]
         if len(labels) != 1:
-            return None, None
+            return None, None, None
         label = labels[0]
         values = []
         for other in boxes:
@@ -86,11 +86,11 @@ def _area_in_title(box, boxes) -> tuple[float | None, list[float] | None]:
                     and abs(other.y_min - label.y_min) <= box.height):
                 values.append((_to_decimal(match.group(1)), other))
         if len(values) != 1:
-            return None, None
+            return None, None, None
         value, other = values[0]
-        return value, [other.x_min, other.y_min, other.x_max, other.y_max]
+        return value, [other.x_min, other.y_min, other.x_max, other.y_max], other.source_handle
     value, other = nearby[0]
-    return value, [other.x_min, other.y_min, other.x_max, other.y_max]
+    return value, [other.x_min, other.y_min, other.x_max, other.y_max], other.source_handle
 
 
 def _board_rows(boxes) -> list[dict]:
@@ -142,10 +142,17 @@ def _board_rows(boxes) -> list[dict]:
                 "total_m2": round(total, 2),
                 "aggregation": aggregation,
                 "label_bbox_dxf": [label.x_min, label.y_min, label.x_max, label.y_max],
+                "label_source_handle": label.source_handle,
                 "cell_bboxes_dxf": [[box.x_min, box.y_min, box.x_max, box.y_max]
                                     for box, _, _ in cells],
+                "cell_source_handles": [box.source_handle for box, _, _ in cells],
                 "board_heading_bbox_dxf": [heading.x_min, heading.y_min,
                                            heading.x_max, heading.y_max],
+                "board_heading_source_handle": heading.source_handle,
+                "sheet_id": label.sheet_id if label.sheet_id
+                and heading.sheet_id == label.sheet_id
+                and all(box.sheet_id == label.sheet_id for box, _, _ in cells)
+                else None,
             })
     return rows
 
@@ -154,9 +161,10 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
     """Extrai candidatos do texto já preparado, sem nova leitura do DXF."""
     if max_candidates <= 0:
         raise ValueError("max_candidates deve ser positivo")
+    boxes = [box for box in parsed.text_boxes if box.layer not in parsed.hidden_layers]
     candidates = []
     truncated = False
-    for box in parsed.text_boxes:
+    for box in boxes:
         normalized = normalize_cad_text(box.text)
         if not normalized or len(normalized) > 280:
             continue
@@ -189,27 +197,40 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
             "area_values_m2": area_values,
             "bbox_dxf": [box.x_min, box.y_min, box.x_max, box.y_max],
             "source": "Model",
-            "source_handle": None,
-            "sheet_id": None,
+            "source_handle": box.source_handle,
+            "layer": box.layer,
+            "sheet_id": box.sheet_id,
         })
-    rows = _board_rows(parsed.text_boxes)
+    rows = _board_rows(boxes)
     relations = []
     for candidate in candidates:
         if candidate["kind"] != "TITLE":
             continue
-        title_box = next((box for box in parsed.text_boxes
+        title_box = next((box for box in boxes
                           if [box.x_min, box.y_min, box.x_max, box.y_max]
                           == candidate["bbox_dxf"] and box.text == candidate["raw_text"]), None)
         if title_box is None:
             continue
         identity = _identity(candidate["normalized_text"], title=True)
-        value, value_bbox = _area_in_title(title_box, parsed.text_boxes)
-        matching = [row for row in rows if row["identity"] == identity and identity]
-        if value is None or not matching:
+        value, value_bbox, value_handle = _area_in_title(title_box, boxes)
+        same_name = [row for row in rows if row["identity"] == identity and identity]
+        same_sheet = [row for row in same_name if candidate["sheet_id"]
+                      and row["sheet_id"] == candidate["sheet_id"]]
+        if not same_name or not candidate["sheet_id"] or any(
+            row["sheet_id"] is None for row in same_name
+        ):
+            sheet_relation = "UNKNOWN"
+        elif len(same_sheet) == len(same_name):
+            sheet_relation = "SAME_SHEET"
+        elif same_sheet:
+            sheet_relation = "MIXED_SHEETS"
+        else:
+            sheet_relation = "OTHER_SHEET"
+        if value is None or not same_name:
             status = "UNRESOLVED"
-        elif len({row["total_m2"] for row in matching}) != 1:
+        elif len({row["total_m2"] for row in same_name}) != 1:
             status = "AMBIGUOUS"
-        elif abs(value - matching[0]["total_m2"]) <= 0.01:
+        elif abs(value - same_name[0]["total_m2"]) <= 0.01:
             status = "OBSERVED_MATCH"
         else:
             status = "OBSERVED_DIVERGENCE"
@@ -218,12 +239,16 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
             "identity": identity,
             "title_area_m2": value,
             "title_area_bbox_dxf": value_bbox,
-            "matching_board_rows": matching,
+            "title_source_handle": title_box.source_handle,
+            "title_area_source_handle": value_handle,
+            "matching_board_rows": same_name,
+            "sheet_relation": sheet_relation,
             "status": status,
-            "sheet_id": None,
+            "sheet_id": candidate["sheet_id"],
         })
     return {
         "coverage": "UNKNOWN",
+        "sheets": parsed.sheets,
         "truncated": truncated,
         "candidates": candidates,
         "board_rows": rows,

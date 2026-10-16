@@ -4,8 +4,10 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
+import ezdxf
 from fastapi import HTTPException
 
+from table_pipeline.folhas import model_frames, sheet_for_point
 from table_pipeline.geometry import TextBox
 from table_pipeline.inventario_areas import inventory_area_candidates
 from table_pipeline.inventario_areas import normalize_cad_text
@@ -14,6 +16,73 @@ from table_pipeline.router import inventory_areas_endpoint
 
 
 class InventoryAreaCandidatesTest(unittest.TestCase):
+    def test_moldura_explica_folha_sem_inferir_proximidade(self):
+        doc = ezdxf.new()
+        frame = doc.blocks.new(name="RP - FORMATO A1")
+        frame.add_lwpolyline([(0, 0), (841, 0), (841, 594), (0, 594)], close=True)
+        doc.modelspace().add_blockref(frame.name, (0, 0))
+        doc.modelspace().add_blockref(frame.name, (1000, 0))
+
+        sheets = model_frames(doc)
+
+        self.assertEqual(len(sheets), 2)
+        self.assertEqual(sheet_for_point(100, 100, sheets), sheets[0]["sheet_id"])
+        self.assertEqual(sheet_for_point(1100, 100, sheets), sheets[1]["sheet_id"])
+        self.assertIsNone(sheet_for_point(900, 100, sheets))
+
+    def test_proveniencia_sobrevive_serializacao_do_job(self):
+        parsed = ParsedDWG(
+            qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
+            text_boxes=[TextBox(10, 20, 30, 40, "PLANTA BAIXA", source_handle="AB",
+                                layer="TEXTOS", sheet_id="MODEL_FRAME:FF")],
+            sheets=[{"sheet_id": "MODEL_FRAME:FF", "source_handle": "FF"}],
+        )
+
+        loaded = ParsedDWG.from_dict(parsed.to_dict())
+
+        self.assertEqual(loaded.text_boxes[0].source_handle, "AB")
+        self.assertEqual(loaded.text_boxes[0].sheet_id, "MODEL_FRAME:FF")
+        self.assertEqual(loaded.sheets[0]["source_handle"], "FF")
+
+    def test_quadro_de_outra_folha_continua_candidato_com_origem_explicita(self):
+        parsed = ParsedDWG(
+            qualidade="alta", motivo="", text_height=30, cell=30, gap_cells=2,
+            text_boxes=[
+                TextBox(4000, 2000, 4700, 2050, "PLANTA BAIXA - SUBSOLO ÁREA: 100,00 M²",
+                        50, "A1", "TEXTOS", "MODEL_FRAME:A"),
+                TextBox(900, 2100, 1200, 2140, "QUADRO DE ÁREAS",
+                        35, "B1", "TEXTOS", "MODEL_FRAME:B"),
+                TextBox(800, 1950, 900, 1980, "SUBSOLO",
+                        30, "B2", "TEXTOS", "MODEL_FRAME:B"),
+                TextBox(920, 1957, 1020, 1987, "90,00M²",
+                        30, "B3", "TEXTOS", "MODEL_FRAME:B"),
+            ],
+        )
+
+        relation = inventory_area_candidates(parsed)["observed_relations"][0]
+
+        self.assertEqual(relation["status"], "OBSERVED_DIVERGENCE")
+        self.assertEqual(relation["sheet_id"], "MODEL_FRAME:A")
+        self.assertEqual(relation["sheet_relation"], "OTHER_SHEET")
+        self.assertEqual(relation["matching_board_rows"][0]["total_m2"], 90.0)
+
+    def test_texto_de_layer_oculta_nao_comprova_area(self):
+        parsed = ParsedDWG(
+            qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
+            text_boxes=[
+                TextBox(0, 0, 300, 20, "PLANTA BAIXA - SUBSOLO ÁREA: 100,00 M²",
+                        source_handle="A", layer="DESLIGADA"),
+                TextBox(0, 50, 300, 70, "PLANTA BAIXA - TÉRREO ÁREA: 90,00 M²",
+                        source_handle="B", layer="VISIVEL"),
+            ],
+            hidden_layers=["DESLIGADA"],
+        )
+
+        result = inventory_area_candidates(parsed)
+
+        self.assertEqual(len(result["observed_relations"]), 1)
+        self.assertEqual(result["observed_relations"][0]["title_area_m2"], 90.0)
+
     def test_propriedade_de_paragrafo_mtext_nao_vira_prefixo_do_titulo(self):
         raw = "\\pxsm1;{\\H0.64x;PLANTA BAIXA - SUBSOLO\\PÁREA: 1.350,21 m²}"
         self.assertEqual(normalize_cad_text(raw), "PLANTA BAIXA - SUBSOLO AREA: 1.350,21 M2")

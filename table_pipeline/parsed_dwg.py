@@ -16,6 +16,7 @@ import tempfile
 from dataclasses import dataclass, field
 
 from .geometry import collect_segments, collect_text_boxes, TextBox
+from .folhas import model_frames, sheet_for_point
 # Os nomes públicos não existem em pipeline.py (só os privados): importar como
 # estava derrubava o serviço na subida com ImportError.
 from .pipeline import _avaliar_qualidade as avaliar_qualidade
@@ -86,6 +87,8 @@ class ParsedDWG:
     gap_cells: int
     text_boxes: list[TextBox] = field(default_factory=list)
     segments: list[tuple[float, float, float, float]] = field(default_factory=list)
+    sheets: list[dict] = field(default_factory=list)
+    hidden_layers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         """Serializa pra JSON — usado pra persistir em arquivo temporário
@@ -104,10 +107,15 @@ class ParsedDWG:
                     "y_max": tb.y_max,
                     "text": tb.text,
                     "height": tb.height,
+                    "source_handle": tb.source_handle,
+                    "layer": tb.layer,
+                    "sheet_id": tb.sheet_id,
                 }
                 for tb in self.text_boxes
             ],
             "segments": [list(s) for s in self.segments],
+            "sheets": self.sheets,
+            "hidden_layers": self.hidden_layers,
         }
 
     @classmethod
@@ -121,6 +129,8 @@ class ParsedDWG:
             gap_cells=data["gap_cells"],
             text_boxes=[TextBox(**tb) for tb in data["text_boxes"]],
             segments=[tuple(s) for s in data["segments"]],
+            sheets=data.get("sheets", []),
+            hidden_layers=data.get("hidden_layers", []),
         )
 
 
@@ -150,14 +160,24 @@ def parse_dwg(
     cell = max(text_height * cell_factor, 1e-6)
     gap_cells = max(int(round(gap_factor / cell_factor)), 1)
 
+    sheets = model_frames(doc)
+    hidden_layers = [layer.dxf.name for layer in doc.layers
+                     if layer.is_off() or layer.is_frozen()]
+    text_boxes = collect_text_boxes(msp)
+    for box in text_boxes:
+        if box.source_handle is not None:
+            box.sheet_id = sheet_for_point(box.x_min, box.y_min, sheets)
+
     return ParsedDWG(
         qualidade=qualidade,
         motivo=motivo,
         text_height=text_height,
         cell=cell,
         gap_cells=gap_cells,
-        text_boxes=collect_text_boxes(msp),
+        text_boxes=text_boxes,
         segments=collect_segments(msp),
+        sheets=sheets,
+        hidden_layers=hidden_layers,
     )
 
 
