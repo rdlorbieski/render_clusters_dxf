@@ -87,6 +87,22 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         raw = "\\pxsm1;{\\H0.64x;PLANTA BAIXA - SUBSOLO\\PÁREA: 1.350,21 m²}"
         self.assertEqual(normalize_cad_text(raw), "PLANTA BAIXA - SUBSOLO AREA: 1.350,21 M2")
 
+    def test_formatacao_mtext_no_meio_da_palavra_e_area_ac(self):
+        raw = (
+            "\\A1;{\\fCentury Gothic|b1|i0|c0|p34;\\H0.5625x;"
+            "\\C253;P\\H1.156x;lanta Baixa 5º Pavimento "
+            "\\P\\H0.57674x;esc. 1:100 Ac= 174,45 m²}"
+        )
+        normalized = normalize_cad_text(raw)
+        self.assertEqual(normalized, "PLANTA BAIXA 5O PAVIMENTO ESC. 1:100 AC= 174,45 M2")
+        parsed = ParsedDWG(
+            qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
+            text_boxes=[TextBox(0, 0, 400, 40, raw, source_handle="7E0184")],
+        )
+        result = inventory_area_candidates(parsed)
+        self.assertEqual(result["observed_relations"][0]["title_area_m2"], 174.45)
+        self.assertEqual(result["observed_relations"][0]["title_area_source_handle"], "7E0184")
+
     def test_titulo_com_mtext_e_quadro_em_unidades_distintas(self):
         parsed = ParsedDWG(
             qualidade="alta", motivo="", text_height=20, cell=20, gap_cells=2,

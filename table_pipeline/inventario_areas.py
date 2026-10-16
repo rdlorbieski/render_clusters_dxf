@@ -16,7 +16,10 @@ _DECIMAL = re.compile(r"(?<!\d)(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?!\d)")
 _NUMBER_ONLY = re.compile(r"^(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?:\s*M2)?$")
 _BOARD = re.compile(r"\bQUADRO\s+(?:DE|DAS?|RESUMO\s+DE)\s+AREAS?\b")
 _TITLE = re.compile(r"^PLANTA\b.*\b(BAIXA|PAVIMENTO|COBERTURA|TERREO|SUBSOLO|MEZANINO|GALPAO|SEDE)\b")
-_AREA_LABEL = re.compile(r"\bAREA\s*[:=\-]?\s*\.*\s*((?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2})\s*M2\b")
+_AREA_LABEL = re.compile(
+    r"\b(?:AREA\s*[:=\-]?\s*\.*|A\.?C\.?\s*[:=]\s*)"
+    r"((?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2})\s*M2\b"
+)
 _ROW_NUMBER = re.compile(r"^((?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2})\s*(M2)?$")
 _TITLE_PREFIX = re.compile(r"^PLANTA\s+(?:(?:BAIXA|DO|DA|DE)\s*)*")
 _TRAILING_META = re.compile(r"\b(?:ESCALA|ESC\.?|AREA)\b.*$")
@@ -29,7 +32,9 @@ def normalize_cad_text(raw: str) -> str:
     # marcador antes deixava códigos como xsm1; no início do título.
     text = re.sub(r"\\p[^;]*;", " ", raw)
     text = text.replace("\\P", " ")
-    text = re.sub(r"\\[A-Za-z][^;]*;", " ", text)
+    # Um comando inline pode interromper uma palavra: P\H1.156x;lanta.
+    # Preservar as letras dos dois lados; só \P separa parágrafos.
+    text = re.sub(r"\\[A-Za-z][^;]*;", "", text)
     text = text.replace("{", " ").replace("}", " ")
     text = "".join(
         char for char in unicodedata.normalize("NFKD", text)
