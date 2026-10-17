@@ -36,6 +36,26 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         self.assertEqual(boxes[1].source_path, [second.dxf.handle, text.dxf.handle])
         self.assertFalse(scan["truncated"])
 
+    def test_falha_geometrica_do_bloco_recupera_texto(self):
+        doc = ezdxf.new()
+        block = doc.blocks.new("BLOCO-COM-GEOMETRIA")
+        title = block.add_text("PLANTA COBERTURA", dxfattribs={"height": 2})
+        title.dxf.insert = (3, 4)
+        block.add_line((0, 0), (10, 0))
+        insert = doc.modelspace().add_blockref(block.name, (100, 200))
+
+        with patch.object(type(insert), "virtual_entities",
+                          side_effect=ZeroDivisionError("geometria invalida")):
+            boxes, scan = expanded_model_text(doc, set())
+
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual(boxes[0].source_path,
+                         [insert.dxf.handle, title.dxf.handle])
+        self.assertEqual((round(boxes[0].x_min), round(boxes[0].y_min)), (103, 204))
+        self.assertEqual(scan["skipped"], {"BLOCK_GEOMETRY_FALLBACK": 1})
+        self.assertEqual(scan["recovered_inserts"], [[insert.dxf.handle]])
+        self.assertFalse(scan["failed_text_sources"])
+
     def test_layout_e_model_tem_fontes_e_coordenadas_separadas(self):
         doc = ezdxf.new()
         doc.modelspace().add_text("PLANTA TÉRREO", dxfattribs={"height": 2})

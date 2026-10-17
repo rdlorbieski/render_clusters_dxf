@@ -56,6 +56,8 @@ def _expanded_insert_text(layout, hidden: set[str], space: str) -> tuple[list[Te
         raise ValueError("Limites do inventário de blocos devem ser positivos")
     boxes: list[TextBox] = []
     skipped: Counter[str] = Counter()
+    recovered_inserts = []
+    failed_text_sources = []
     visited_inserts = 0
 
     def walk(insert, path: list[str], depth: int) -> None:
@@ -76,6 +78,8 @@ def _expanded_insert_text(layout, hidden: set[str], space: str) -> tuple[list[Te
             box = _text_box(attr, space=space, path=[*path, origin] if origin else path)
             if box:
                 boxes.append(box)
+
+        start_virtual = len(boxes)
 
         def on_skip(entity, reason):
             if entity.dxftype() in ("TEXT", "MTEXT", "ATTRIB", "INSERT"):
@@ -98,7 +102,38 @@ def _expanded_insert_text(layout, hidden: set[str], space: str) -> tuple[list[Te
                     if box:
                         boxes.append(box)
         except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError):
-            skipped["BLOCK_EXPANSION_FAILED"] += 1
+            # Uma HATCH/DIMENSION defeituosa pode interromper o gerador antes
+            # dos textos seguintes. Repete apenas TEXT/MTEXT/INSERT da definição.
+            del boxes[start_virtual:]
+            try:
+                block = layout.doc.blocks.get(insert.dxf.name)
+                matrix = insert.matrix44()
+            except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError):
+                skipped["BLOCK_EXPANSION_FAILED"] += 1
+                failed_text_sources.append(path)
+                return
+            skipped["BLOCK_GEOMETRY_FALLBACK"] += 1
+            recovered_inserts.append(path)
+            for source in block:
+                if source.dxftype() not in ("TEXT", "MTEXT", "INSERT"):
+                    continue
+                if len(boxes) >= max_boxes:
+                    skipped["BLOCK_TEXT_LIMIT"] += 1
+                    return
+                origin = source.dxf.get("handle")
+                child_path = [*path, origin] if origin else path
+                try:
+                    transformed = source.copy()
+                    transformed.transform(matrix)
+                    if transformed.dxftype() == "INSERT":
+                        walk(transformed, child_path, depth + 1)
+                    else:
+                        box = _text_box(transformed, space=space, path=child_path)
+                        if box and _visible(transformed, hidden):
+                            boxes.append(box)
+                except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError):
+                    skipped["BLOCK_TEXT_TRANSFORM_FAILED"] += 1
+                    failed_text_sources.append(child_path)
 
     for insert in layout.query("INSERT"):
         handle = insert.dxf.get("handle")
@@ -109,6 +144,8 @@ def _expanded_insert_text(layout, hidden: set[str], space: str) -> tuple[list[Te
         "block_text_count": len(boxes),
         "visited_inserts": visited_inserts,
         "skipped": dict(skipped),
+        "recovered_inserts": recovered_inserts[:20],
+        "failed_text_sources": failed_text_sources[:20],
         "truncated": bool(skipped["BLOCK_TEXT_LIMIT"]),
     }
 
