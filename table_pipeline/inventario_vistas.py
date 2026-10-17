@@ -6,15 +6,20 @@ import re
 from collections import Counter
 
 
-_VIEW = re.compile(r"^(PLANTA|CORTE|FACHADA|DETALHE|ISOMETRICO)\b")
+_VIEW = re.compile(r"^(?:\d{1,2}[_\s-]+)?(PLANTA|CORTE|FACHADA|DETALHE|ISOMETRICO)\b")
 _SCALE = re.compile(r"\bESC(?:ALA)?[.\s:=]*(1\s*[:/]\s*\d{1,4})\b")
 _SCALE_LABEL = re.compile(r"^ESC(?:ALA)?\.?$")
 _SCALE_NUMBER = re.compile(r"^1\s*[:/]\s*\d{1,4}$")
+_CONTEXT_PLAN = re.compile(
+    r"^PLANTA\s*(?:-\s*)?(?:DE\s+)?"
+    r"(?:SITUACAO|LOCALIZACAO|LOCACAO|IMPLANTACAO|IMPANTACAO|RISCO)\b"
+)
 
 
 def _kind(text: str) -> str:
-    if text.startswith("PLANTA DE SITUACAO") or text.startswith("PLANTA SITUACAO"):
-        return "SITUATION"
+    text = re.sub(r"^\d{1,2}[_\s-]+", "", text)
+    if _CONTEXT_PLAN.match(text):
+        return "CONTEXT_PLAN"
     if text.startswith("PLANTA"):
         return "PLAN"
     if text.startswith("CORTE"):
@@ -31,6 +36,19 @@ def view_candidates(boxes, normalize) -> list[dict]:
     normalized = [(box, normalize(box.text)) for box in boxes]
     titles = [(box, text) for box, text in normalized
               if len(text) <= 140 and _VIEW.search(text)]
+    scale_owner = {}
+    for source, text in normalized:
+        if (_VIEW.search(text) or not (_SCALE.search(text)
+                or _SCALE_LABEL.fullmatch(text) or _SCALE_NUMBER.fullmatch(text))):
+            continue
+        possible = [title for title, _ in titles
+                    if title.space == source.space
+                    and (not title.sheet_id or title.sheet_id == source.sheet_id)]
+        if possible:
+            scale_owner[id(source)] = min(
+                possible, key=lambda title: (
+                    abs(source.x_min - title.x_min) + abs(source.y_min - title.y_min)
+                ))
     counts = Counter((box.space, box.sheet_id, text.split(" ESC")[0])
                      for box, text in titles if box.sheet_id)
     result = []
@@ -45,6 +63,10 @@ def view_candidates(boxes, normalize) -> list[dict]:
                 continue
             if (abs(other.x_min - box.x_min) > 25 * box.height
                     or not 0 <= box.y_min - other.y_min <= 7 * box.height):
+                continue
+            if _VIEW.search(other_text):
+                continue
+            if scale_owner.get(id(other)) is not box:
                 continue
             if match := _SCALE.search(other_text):
                 nearby.append({"value": match.group(1).replace(" ", ""),

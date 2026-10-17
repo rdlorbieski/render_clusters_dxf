@@ -144,6 +144,25 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
                          [["1/200"], ["1/75"]])
         self.assertEqual(views[1]["scale_candidates"][0]["label_source_handle"], "C")
 
+    def test_vista_numerada_e_plantas_de_contexto(self):
+        boxes = [
+            TextBox(100, 300, 300, 320, "15_FACHADA BLOCO A", height=20,
+                    source_handle="A"),
+            TextBox(100, 270, 200, 290, "Esc: 1/200", height=20,
+                    source_handle="B"),
+            TextBox(600, 300, 800, 320, "PLANTA - SITUAÇÃO ESC 1:1000",
+                    height=20, source_handle="C"),
+            TextBox(900, 300, 1100, 320, "PLANTA DE RISCO ESC 1:200",
+                    height=20, source_handle="D"),
+        ]
+
+        views = view_candidates(boxes, normalize_cad_text)
+
+        self.assertEqual([v["kind"] for v in views],
+                         ["ELEVATION", "CONTEXT_PLAN", "CONTEXT_PLAN"])
+        self.assertEqual([v["scale_candidates"][0]["value"] for v in views],
+                         ["1/200", "1:1000", "1:200"])
+
     def test_build_inventory_liga_relacao_a_candidato_de_vista(self):
         doc = ezdxf.new()
         title = doc.modelspace().add_text("PLANTA COBERTURA ÁREA: 180,11 M²",
