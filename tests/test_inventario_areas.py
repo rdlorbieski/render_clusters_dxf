@@ -11,7 +11,7 @@ from table_pipeline.folhas import model_frames, sheet_for_point
 from table_pipeline.fontes_inventario import (
     direct_layout_text, expanded_layout_text, expanded_model_text, inventory_sources,
 )
-from table_pipeline.geometry import TextBox
+from table_pipeline.geometry import TextBox, collect_text_boxes
 from table_pipeline.inventario_areas import build_inventory, inventory_area_candidates
 from table_pipeline.inventario_areas import normalize_cad_text
 from table_pipeline.inventario_vistas import view_candidates
@@ -70,6 +70,30 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         self.assertEqual(boxes[0].source_path,
                          [insert.dxf.handle, title.dxf.handle])
         self.assertEqual(scans["Folha 02"]["block_text_count"], 1)
+
+    def test_flag_legada_de_blocos_nao_duplica_titulos(self):
+        doc = ezdxf.new()
+        block = doc.blocks.new("VISTA")
+        block.add_text("PLANTA COBERTURA", dxfattribs={"height": 2})
+        doc.modelspace().add_blockref(block.name, (100, 200))
+        direct = doc.modelspace().add_text("PLANTA TÉRREO", dxfattribs={"height": 2})
+        direct.dxf.insert = (500, 200)
+        paper = doc.layouts.new("Folha 01")
+        paper.add_blockref(block.name, (10, 20))
+
+        with patch.dict("os.environ", {"VISAO_BUSCA_LE_BLOCOS": "1"}):
+            legacy_boxes = collect_text_boxes(doc.modelspace())
+            self.assertEqual(len(legacy_boxes), 2)
+            parsed = ParsedDWG(qualidade="alta", motivo="", text_height=2,
+                               cell=2, gap_cells=2, text_boxes=legacy_boxes)
+            inventory = build_inventory(doc, parsed)
+
+        self.assertEqual(inventory["text_counts"], {
+            "model_direct": 1, "model_blocks": 1,
+            "layout_direct": 0, "layout_blocks": 1,
+        })
+        self.assertEqual(len(inventory["view_candidates"]), 3)
+        self.assertEqual(len({view["view_id"] for view in inventory["view_candidates"]}), 3)
 
     def test_coordenadas_de_layout_nao_preenchem_area_do_model(self):
         title = TextBox(0, 100, 200, 110, "PLANTA COBERTURA", height=10,
@@ -508,7 +532,8 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
     def test_endpoint_retorna_candidatos_do_job_sem_declarar_cobertura(self):
         parsed = ParsedDWG(
             qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
-            text_boxes=[TextBox(0, 0, 30, 10, "PLANTA COBERTURA ÁREA: 180,11 m²")],
+            text_boxes=[TextBox(0, 0, 30, 10, "PLANTA COBERTURA ÁREA: 180,11 m²",
+                                source_handle="A")],
         )
         with patch("table_pipeline.router.load_parsed_dwg", return_value=parsed), patch(
             "table_pipeline.router._doc_em_memoria", {"job-teste": ezdxf.new()}

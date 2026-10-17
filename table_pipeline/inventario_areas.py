@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 import math
+from dataclasses import replace
 
 from .parsed_dwg import ParsedDWG
 from .folhas import sheet_for_point
@@ -320,6 +321,11 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000,
 def build_inventory(doc, parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
     """Monta o inventário a partir do mesmo DXF guardado para o job."""
     hidden = set(parsed.hidden_layers)
+    # A busca legada pode anexar textos de blocos ao snapshot sem handle.
+    # A expansão abaixo lê esses blocos com posição e origem; mantê-los nos
+    # dois caminhos duplicaria títulos e relações.
+    direct_boxes = [box for box in parsed.text_boxes if box.source_handle]
+    parsed_direct = replace(parsed, text_boxes=direct_boxes)
     block_boxes, block_scan = expanded_model_text(doc, hidden)
     for box in block_boxes:
         box.sheet_id = sheet_for_point(box.x_min, box.y_min, parsed.sheets)
@@ -328,11 +334,11 @@ def build_inventory(doc, parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
     sources = inventory_sources(doc, hidden, block_scan, parsed.sheets,
                                 layout_block_scans)
     result = inventory_area_candidates(
-        parsed, max_candidates=max_candidates,
+        parsed_direct, max_candidates=max_candidates,
         extra_boxes=[*block_boxes, *layout_boxes, *layout_block_boxes],
         source_inventory=sources,
     )
-    boxes = [box for box in [*parsed.text_boxes, *block_boxes, *layout_boxes,
+    boxes = [box for box in [*direct_boxes, *block_boxes, *layout_boxes,
                              *layout_block_boxes]
              if box.layer not in hidden]
     result["view_candidates"] = view_candidates(boxes, normalize_cad_text)
@@ -344,7 +350,7 @@ def build_inventory(doc, parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
             relation["space"], relation["title_source_handle"],
             tuple(relation["title_bbox_dxf"])))
     result["text_counts"] = {
-        "model_direct": len(parsed.text_boxes),
+        "model_direct": len(direct_boxes),
         "model_blocks": len(block_boxes),
         "layout_direct": len(layout_boxes),
         "layout_blocks": len(layout_block_boxes),

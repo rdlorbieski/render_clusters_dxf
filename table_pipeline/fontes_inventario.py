@@ -214,6 +214,10 @@ def direct_layout_text(doc, hidden: set[str]) -> list[TextBox]:
         if layout.name == "Model":
             continue
         for box in collect_text_boxes(layout):
+            # A flag legada também expande INSERTs, porém sem origem. Eles
+            # entram pelo caminho de blocos com source_path logo depois.
+            if not box.source_handle:
+                continue
             if box.layer in hidden:
                 continue
             box.space = layout.name
