@@ -32,7 +32,7 @@ from .parsed_dwg import (
     cleanup_job,
     cleanup_jobs_antigos,
 )
-from .inventario_areas import inventory_area_candidates
+from .inventario_areas import build_inventory
 from .regra import detect_tables_generico, detect_tables_regra, aggregate_and_render
 from .exceptions import (
     LowQualityDXFError,
@@ -471,12 +471,18 @@ async def parse_endpoint(
     summary="Candidatos espaciais de títulos, quadros e áreas do job",
 )
 async def inventory_areas_endpoint(job_id: str):
-    """Expõe candidatos, sem afirmar cobertura completa ou correspondência."""
+    """Expõe fontes e candidatos do DXF do job, sem inferir cobertura."""
     try:
         parsed = load_parsed_dwg(job_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="job_id não encontrado ou expirado")
-    return {"job_id": job_id, **inventory_area_candidates(parsed)}
+    doc = _doc_em_memoria.get(job_id)
+    if doc is None:
+        try:
+            doc, _ = recover.readfile(dxf_path_for_job(job_id))
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="DXF do job não encontrado ou expirado")
+    return {"job_id": job_id, **build_inventory(doc, parsed)}
 
 
 @router.post(

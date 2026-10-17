@@ -8,14 +8,165 @@ import ezdxf
 from fastapi import HTTPException
 
 from table_pipeline.folhas import model_frames, sheet_for_point
+from table_pipeline.fontes_inventario import (
+    direct_layout_text, expanded_model_text, inventory_sources,
+)
 from table_pipeline.geometry import TextBox
-from table_pipeline.inventario_areas import inventory_area_candidates
+from table_pipeline.inventario_areas import build_inventory, inventory_area_candidates
 from table_pipeline.inventario_areas import normalize_cad_text
+from table_pipeline.inventario_vistas import view_candidates
 from table_pipeline.parsed_dwg import ParsedDWG
 from table_pipeline.router import inventory_areas_endpoint
 
 
 class InventoryAreaCandidatesTest(unittest.TestCase):
+    def test_texto_de_bloco_tem_posicao_e_instancia_distintas(self):
+        doc = ezdxf.new()
+        block = doc.blocks.new("QUADRO-AREAS")
+        text = block.add_text("QUADRO DE ÁREAS", dxfattribs={"height": 2})
+        text.dxf.insert = (5, 10)
+        first = doc.modelspace().add_blockref(block.name, (100, 200))
+        second = doc.modelspace().add_blockref(block.name, (1000, 200))
+
+        boxes, scan = expanded_model_text(doc, set())
+
+        self.assertEqual(len(boxes), 2)
+        self.assertEqual([round(box.x_min) for box in boxes], [105, 1005])
+        self.assertEqual(boxes[0].source_path, [first.dxf.handle, text.dxf.handle])
+        self.assertEqual(boxes[1].source_path, [second.dxf.handle, text.dxf.handle])
+        self.assertFalse(scan["truncated"])
+
+    def test_layout_e_model_tem_fontes_e_coordenadas_separadas(self):
+        doc = ezdxf.new()
+        doc.modelspace().add_text("PLANTA TÉRREO", dxfattribs={"height": 2})
+        paper = doc.layouts.new("Folha 01")
+        title = paper.add_text("PLANTA COBERTURA", dxfattribs={"height": 2})
+        title.dxf.insert = (30, 40)
+
+        boxes = direct_layout_text(doc, set())
+        sources = inventory_sources(doc, set(), {"block_text_count": 0})
+
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual(boxes[0].space, "Folha 01")
+        self.assertEqual(boxes[0].sheet_id, "LAYOUT:Folha 01")
+        layout_source = next(source for source in sources["spaces"]
+                             if source["name"] == "Folha 01")
+        self.assertEqual(layout_source["entity_types"]["TEXT"], 1)
+
+    def test_coordenadas_de_layout_nao_preenchem_area_do_model(self):
+        title = TextBox(0, 100, 200, 110, "PLANTA COBERTURA", height=10,
+                        sheet_id="MODEL_FRAME:A")
+        parsed = ParsedDWG(
+            qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
+            text_boxes=[title],
+        )
+        layout_area = TextBox(0, 70, 100, 80, "ÁREA: 180,11 M²", height=10,
+                              sheet_id="LAYOUT:Folha 1", space="Folha 1")
+
+        result = inventory_area_candidates(parsed, extra_boxes=[layout_area])
+
+        self.assertIsNone(result["observed_relations"][0]["title_area_m2"])
+        self.assertEqual(result["observed_relations"][0]["status"], "UNRESOLVED")
+
+    def test_bloco_aninhado_mantem_caminho_de_origem(self):
+        doc = ezdxf.new()
+        child = doc.blocks.new("TEXTO")
+        text = child.add_text("PLANTA TÉRREO", dxfattribs={"height": 2})
+        text.dxf.insert = (3, 4)
+        parent = doc.blocks.new("PRANCHA")
+        inner = parent.add_blockref(child.name, (10, 20))
+        outer = doc.modelspace().add_blockref(parent.name, (100, 200))
+
+        boxes, scan = expanded_model_text(doc, set())
+
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual((round(boxes[0].x_min), round(boxes[0].y_min)), (113, 224))
+        self.assertEqual(boxes[0].source_path,
+                         [outer.dxf.handle, inner.dxf.handle, text.dxf.handle])
+        self.assertFalse(scan["skipped"])
+
+    def test_titulos_iguais_na_folha_nao_se_fundem_sem_vista(self):
+        boxes = [
+            TextBox(100, 100, 300, 110, "PLANTA COBERTURA", height=10,
+                    source_handle="A", sheet_id="FOLHA:1"),
+            TextBox(100, 80, 180, 90, "ESCALA 1:100", height=10,
+                    source_handle="B", sheet_id="FOLHA:1"),
+            TextBox(500, 100, 700, 110, "PLANTA COBERTURA", height=10,
+                    source_handle="C", sheet_id="FOLHA:1"),
+            TextBox(500, 80, 580, 90, "ESCALA 1:200", height=10,
+                    source_handle="D", sheet_id="FOLHA:1"),
+        ]
+
+        views = view_candidates(boxes, normalize_cad_text)
+
+        self.assertEqual(len(views), 2)
+        self.assertNotEqual(views[0]["view_id"], views[1]["view_id"])
+        self.assertEqual([v["scale_candidates"][0]["value"] for v in views],
+                         ["1:100", "1:200"])
+        self.assertTrue(all(v["duplicate_title_on_sheet"] for v in views))
+        self.assertTrue(all(v["coverage"] == "UNKNOWN" for v in views))
+
+    def test_build_inventory_liga_relacao_a_candidato_de_vista(self):
+        doc = ezdxf.new()
+        title = doc.modelspace().add_text("PLANTA COBERTURA ÁREA: 180,11 M²",
+                                          dxfattribs={"height": 10})
+        title.dxf.insert = (100, 200)
+        parsed = ParsedDWG(
+            qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
+            text_boxes=[TextBox(100, 200, 450, 214,
+                                "PLANTA COBERTURA ÁREA: 180,11 M²", height=10,
+                                source_handle=title.dxf.handle)],
+        )
+
+        result = build_inventory(doc, parsed)
+
+        self.assertEqual(len(result["view_candidates"]), 1)
+        self.assertEqual(result["observed_relations"][0]["view_id"],
+                         result["view_candidates"][0]["view_id"])
+        self.assertEqual(result["coverage"], "UNKNOWN")
+
+    def test_dois_quadros_observados_divergem_do_titulo(self):
+        boxes = [TextBox(20000, 2000, 20500, 2050,
+                         "PLANTA BAIXA - TÉRREO ÁREA: 9.759,80 M²", height=40)]
+        for x, value in [(0, "9.353,31M²"), (1000, "9.977,92M²")]:
+            boxes.extend([
+                TextBox(x, 3000, x + 250, 3040, "QUADRO DE ÁREAS", height=40),
+                TextBox(x, 2940, x + 100, 2970, "TÉRREO", height=40),
+                TextBox(x + 150, 2940, x + 280, 2970, value, height=40),
+            ])
+        parsed = ParsedDWG(qualidade="alta", motivo="", text_height=40,
+                           cell=40, gap_cells=2, text_boxes=boxes)
+
+        relation = inventory_area_candidates(parsed)["observed_relations"][0]
+
+        self.assertEqual(relation["status"], "ALL_OBSERVED_ROWS_DIVERGE")
+        self.assertEqual({row["total_m2"] for row in relation["matching_board_rows"]},
+                         {9353.31, 9977.92})
+
+        boxes[-1].text = "9.759,80M²"
+        relation_with_match = inventory_area_candidates(parsed)["observed_relations"][0]
+        self.assertEqual(relation_with_match["status"], "AMBIGUOUS")
+
+    def test_cabecalho_proximo_nao_rouba_celula_da_linha(self):
+        boxes = [
+            TextBox(0, 100, 230, 105, "PLANTA BAIXA 3º PAVIMENTO ÁREA: 174,70 M²", height=1),
+            TextBox(10, 40, 20, 41, "QUADRO DE ÁREAS", height=1),
+            TextBox(8, 35, 15, 36, "3º PAVIMENTO", height=1),
+            TextBox(19, 35, 23, 36, "173,16 M²", height=1),
+            TextBox(24, 31, 30, 32, "QUADRO DE ÁREAS", height=1),
+            TextBox(25, 27, 29, 28, "BATERIA", height=1),
+            TextBox(31, 27, 35, 28, "16,30 M²", height=1),
+        ]
+        parsed = ParsedDWG(qualidade="alta", motivo="", text_height=1,
+                           cell=1, gap_cells=2, text_boxes=boxes)
+
+        relation = inventory_area_candidates(parsed)["observed_relations"][0]
+
+        self.assertEqual(relation["status"], "OBSERVED_DIVERGENCE")
+        self.assertEqual([(row["label"], row["total_m2"])
+                          for row in relation["matching_board_rows"]],
+                         [("3O PAVIMENTO", 173.16)])
+
     def test_moldura_explica_folha_sem_inferir_proximidade(self):
         doc = ezdxf.new()
         frame = doc.blocks.new(name="RP - FORMATO A1")
@@ -150,7 +301,8 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         parsed = ParsedDWG(
             qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
             text_boxes=[TextBox(10, 20, 30, 40, "PLANTA BAIXA", source_handle="AB",
-                                layer="TEXTOS", sheet_id="MODEL_FRAME:FF")],
+                                layer="TEXTOS", sheet_id="MODEL_FRAME:FF",
+                                source_path=["AB"])],
             sheets=[{"sheet_id": "MODEL_FRAME:FF", "source_handle": "FF"}],
         )
 
@@ -158,6 +310,7 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
 
         self.assertEqual(loaded.text_boxes[0].source_handle, "AB")
         self.assertEqual(loaded.text_boxes[0].sheet_id, "MODEL_FRAME:FF")
+        self.assertEqual(loaded.text_boxes[0].source_path, ["AB"])
         self.assertEqual(loaded.sheets[0]["source_handle"], "FF")
 
     def test_quadro_de_outra_folha_continua_candidato_com_origem_explicita(self):
@@ -300,7 +453,9 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
             qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
             text_boxes=[TextBox(0, 0, 30, 10, "PLANTA COBERTURA ÁREA: 180,11 m²")],
         )
-        with patch("table_pipeline.router.load_parsed_dwg", return_value=parsed):
+        with patch("table_pipeline.router.load_parsed_dwg", return_value=parsed), patch(
+            "table_pipeline.router._doc_em_memoria", {"job-teste": ezdxf.new()}
+        ):
             response = asyncio.run(inventory_areas_endpoint("job-teste"))
         self.assertEqual(response["coverage"], "UNKNOWN")
         self.assertEqual(response["candidates"][0]["area_values_m2"], [180.11])

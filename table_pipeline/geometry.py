@@ -78,6 +78,8 @@ class TextBox:
     source_handle: str | None = None
     layer: str | None = None
     sheet_id: str | None = None
+    space: str = "Model"
+    source_path: list[str] = field(default_factory=list)
 
     @property
     def cx(self) -> float:

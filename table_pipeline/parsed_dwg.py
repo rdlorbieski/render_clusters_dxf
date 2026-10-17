@@ -110,6 +110,8 @@ class ParsedDWG:
                     "source_handle": tb.source_handle,
                     "layer": tb.layer,
                     "sheet_id": tb.sheet_id,
+                    "space": tb.space,
+                    "source_path": tb.source_path,
                 }
                 for tb in self.text_boxes
             ],
@@ -166,6 +168,7 @@ def parse_dwg(
     text_boxes = collect_text_boxes(msp)
     for box in text_boxes:
         if box.source_handle is not None:
+            box.source_path = [box.source_handle]
             box.sheet_id = sheet_for_point(box.x_min, box.y_min, sheets)
 
     return ParsedDWG(

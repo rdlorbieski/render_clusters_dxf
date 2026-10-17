@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
+import math
 
 from .parsed_dwg import ParsedDWG
+from .folhas import sheet_for_point
+from .fontes_inventario import direct_layout_text, expanded_model_text, inventory_sources
+from .inventario_vistas import view_candidates
 
 
 _DECIMAL = re.compile(r"(?<!\d)(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?!\d)")
@@ -66,6 +70,8 @@ def _area_in_title(box, boxes) -> tuple[float | None, list[float] | None, str | 
     for other in boxes:
         if other is box:
             continue
+        if other.space != box.space or (box.sheet_id and other.sheet_id != box.sheet_id):
+            continue
         text = normalize_cad_text(other.text)
         if not (match := _AREA_LABEL.search(text)):
             continue
@@ -78,6 +84,8 @@ def _area_in_title(box, boxes) -> tuple[float | None, list[float] | None, str | 
         # primeira área numérica de outro quadro.
         labels = [other for other in boxes
                   if normalize_cad_text(other.text) == "AREA"
+                  and other.space == box.space
+                  and (not box.sheet_id or other.sheet_id == box.sheet_id)
                   and abs(other.x_min - box.x_min) <= 20 * box.height
                   and 0 <= box.y_min - other.y_min <= 8 * box.height]
         if len(labels) != 1:
@@ -85,6 +93,8 @@ def _area_in_title(box, boxes) -> tuple[float | None, list[float] | None, str | 
         label = labels[0]
         values = []
         for other in boxes:
+            if other.space != box.space or (box.sheet_id and other.sheet_id != box.sheet_id):
+                continue
             text = normalize_cad_text(other.text)
             if not (match := _ROW_NUMBER.fullmatch(text)):
                 continue
@@ -102,15 +112,26 @@ def _area_in_title(box, boxes) -> tuple[float | None, list[float] | None, str | 
 def _board_rows(boxes) -> list[dict]:
     """Lê linhas explícitas sob cada cabeçalho, sem inferir folha ou vista."""
     rows = []
-    for heading in boxes:
+    headings = [box for box in boxes if _BOARD.search(normalize_cad_text(box.text))]
+    for heading in headings:
         heading_text = normalize_cad_text(heading.text)
         if not _BOARD.search(heading_text):
             continue
         board_type = ("COMPARTMENTED_AREAS" if _COMPARTMENT_BOARD.search(heading_text)
                       else "PSCIP_AREAS")
         h = heading.height
-        local = [box for box in boxes if
-                 heading.x_min - 25*h <= box.x_min <= heading.x_min + 60*h
+        other_headings = [other for other in headings if other is not heading
+                          and other.space == heading.space
+                          and other.sheet_id == heading.sheet_id]
+        right_limit = min(
+            [heading.x_min + 60*h] + [other.x_min for other in other_headings
+                                       if other.x_min > heading.x_min
+                                       and abs(other.cy - heading.cy) <= 25*h]
+        )
+        local = [box for box in boxes
+                 if box.space == heading.space
+                 and (not heading.sheet_id or box.sheet_id == heading.sheet_id)
+                 and heading.x_min - 25*h <= box.x_min < right_limit
                  and heading.y_min - 25*h <= box.y_min <= heading.y_min + 5*h]
         unit_header = any(
             (text := normalize_cad_text(box.text)) in {"M2", "(M2)"}
@@ -125,7 +146,11 @@ def _board_rows(boxes) -> list[dict]:
                 values.append((box, _to_decimal(match.group(1)), bool(match.group(2))))
             elif (box is not heading and 0 < len(text) <= 80
                   and not _BOARD.search(text) and not _DECIMAL.search(text)
-                  and not text.startswith(("AREA", "M2", "(M2)"))):
+                  and not text.startswith(("AREA", "M2", "(M2)"))
+                  and all(
+                      math.hypot(box.cx - heading.cx, box.cy - heading.cy)
+                      < math.hypot(box.cx - other.cx, box.cy - other.cy)
+                      for other in other_headings)):
                 labels.append((box, text))
         for label, text in labels:
             cells = [(box, value, explicit) for box, value, explicit in values
@@ -152,13 +177,17 @@ def _board_rows(boxes) -> list[dict]:
                 "aggregation": aggregation,
                 "label_bbox_dxf": [label.x_min, label.y_min, label.x_max, label.y_max],
                 "label_source_handle": label.source_handle,
+                "label_source_path": label.source_path,
                 "cell_bboxes_dxf": [[box.x_min, box.y_min, box.x_max, box.y_max]
                                     for box, _, _ in cells],
                 "cell_source_handles": [box.source_handle for box, _, _ in cells],
+                "cell_source_paths": [box.source_path for box, _, _ in cells],
                 "board_heading_bbox_dxf": [heading.x_min, heading.y_min,
                                            heading.x_max, heading.y_max],
                 "board_heading_source_handle": heading.source_handle,
+                "board_heading_source_path": heading.source_path,
                 "board_type": board_type,
+                "space": heading.space,
                 "sheet_id": label.sheet_id if label.sheet_id
                 and heading.sheet_id == label.sheet_id
                 and all(box.sheet_id == label.sheet_id for box, _, _ in cells)
@@ -167,11 +196,13 @@ def _board_rows(boxes) -> list[dict]:
     return rows
 
 
-def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
+def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000,
+                              *, extra_boxes=None, source_inventory=None) -> dict:
     """Extrai candidatos do texto já preparado, sem nova leitura do DXF."""
     if max_candidates <= 0:
         raise ValueError("max_candidates deve ser positivo")
-    boxes = [box for box in parsed.text_boxes if box.layer not in parsed.hidden_layers]
+    boxes = [box for box in [*parsed.text_boxes, *(extra_boxes or [])]
+             if box.layer not in parsed.hidden_layers]
     candidates = []
     truncated = False
     for box in boxes:
@@ -206,10 +237,12 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
             "numeric_values": [_to_decimal(number) for number in decimals],
             "area_values_m2": area_values,
             "bbox_dxf": [box.x_min, box.y_min, box.x_max, box.y_max],
-            "source": "Model",
+            "source": "Model" if box.space == "Model" else "Layout",
             "source_handle": box.source_handle,
+            "source_path": box.source_path,
             "layer": box.layer,
             "sheet_id": box.sheet_id,
+            "space": box.space,
         })
     rows = _board_rows(boxes)
     relations = []
@@ -217,16 +250,20 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
         if candidate["kind"] != "TITLE":
             continue
         title_box = next((box for box in boxes
-                          if [box.x_min, box.y_min, box.x_max, box.y_max]
+                          if box.space == candidate["space"]
+                          and box.source_path == candidate["source_path"]
+                          and [box.x_min, box.y_min, box.x_max, box.y_max]
                           == candidate["bbox_dxf"] and box.text == candidate["raw_text"]), None)
         if title_box is None:
             continue
         identity = _identity(candidate["normalized_text"], title=True)
         value, value_bbox, value_handle = _area_in_title(title_box, boxes)
         same_name = [row for row in rows if row["identity"] == identity and identity
-                     and row["board_type"] == "PSCIP_AREAS"]
+                     and row["board_type"] == "PSCIP_AREAS"
+                     and row["space"] == candidate["space"]]
         compartmented = [row for row in rows if row["identity"] == identity and identity
-                         and row["board_type"] == "COMPARTMENTED_AREAS"]
+                         and row["board_type"] == "COMPARTMENTED_AREAS"
+                         and row["space"] == candidate["space"]]
         same_sheet = [row for row in same_name if candidate["sheet_id"]
                       and row["sheet_id"] == candidate["sheet_id"]]
         if not same_name or not candidate["sheet_id"] or any(
@@ -242,25 +279,30 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
         if value is None or not same_name:
             status = "UNRESOLVED"
         elif len({row["total_m2"] for row in same_name}) != 1:
-            status = "AMBIGUOUS"
+            status = ("ALL_OBSERVED_ROWS_DIVERGE" if all(
+                abs(value - row["total_m2"]) > 0.01 for row in same_name
+            ) else "AMBIGUOUS")
         elif abs(value - same_name[0]["total_m2"]) <= 0.01:
             status = "OBSERVED_MATCH"
         else:
             status = "OBSERVED_DIVERGENCE"
         relations.append({
             "title": candidate["normalized_text"],
+            "title_bbox_dxf": candidate["bbox_dxf"],
             "identity": identity,
             "title_area_m2": value,
             "title_area_bbox_dxf": value_bbox,
             "title_source_handle": title_box.source_handle,
+            "title_source_path": title_box.source_path,
             "title_area_source_handle": value_handle,
             "matching_board_rows": same_name,
             "compartmented_board_rows": compartmented,
             "sheet_relation": sheet_relation,
             "status": status,
             "sheet_id": candidate["sheet_id"],
+            "space": candidate["space"],
         })
-    return {
+    result = {
         "coverage": "UNKNOWN",
         "sheets": parsed.sheets,
         "truncated": truncated,
@@ -268,3 +310,36 @@ def inventory_area_candidates(parsed: ParsedDWG, max_candidates: int = 3000) -> 
         "board_rows": rows,
         "observed_relations": relations,
     }
+    if source_inventory is not None:
+        result["source_inventory"] = source_inventory
+    return result
+
+
+def build_inventory(doc, parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
+    """Monta o inventário a partir do mesmo DXF guardado para o job."""
+    hidden = set(parsed.hidden_layers)
+    block_boxes, block_scan = expanded_model_text(doc, hidden)
+    for box in block_boxes:
+        box.sheet_id = sheet_for_point(box.x_min, box.y_min, parsed.sheets)
+    layout_boxes = direct_layout_text(doc, hidden)
+    sources = inventory_sources(doc, hidden, block_scan, parsed.sheets)
+    result = inventory_area_candidates(
+        parsed, max_candidates=max_candidates,
+        extra_boxes=[*block_boxes, *layout_boxes], source_inventory=sources,
+    )
+    boxes = [box for box in [*parsed.text_boxes, *block_boxes, *layout_boxes]
+             if box.layer not in hidden]
+    result["view_candidates"] = view_candidates(boxes, normalize_cad_text)
+    by_title = {(view["space"], view["title_source_handle"],
+                 tuple(view["title_bbox_dxf"])): view["view_id"]
+                for view in result["view_candidates"]}
+    for relation in result["observed_relations"]:
+        relation["view_id"] = by_title.get((
+            relation["space"], relation["title_source_handle"],
+            tuple(relation["title_bbox_dxf"])))
+    result["text_counts"] = {
+        "model_direct": len(parsed.text_boxes),
+        "model_blocks": len(block_boxes),
+        "layout_direct": len(layout_boxes),
+    }
+    return result
