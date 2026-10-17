@@ -12,7 +12,9 @@ import math
 
 from .parsed_dwg import ParsedDWG
 from .folhas import sheet_for_point
-from .fontes_inventario import direct_layout_text, expanded_model_text, inventory_sources
+from .fontes_inventario import (
+    direct_layout_text, expanded_layout_text, expanded_model_text, inventory_sources,
+)
 from .inventario_vistas import view_candidates
 
 
@@ -322,12 +324,16 @@ def build_inventory(doc, parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
     for box in block_boxes:
         box.sheet_id = sheet_for_point(box.x_min, box.y_min, parsed.sheets)
     layout_boxes = direct_layout_text(doc, hidden)
-    sources = inventory_sources(doc, hidden, block_scan, parsed.sheets)
+    layout_block_boxes, layout_block_scans = expanded_layout_text(doc, hidden)
+    sources = inventory_sources(doc, hidden, block_scan, parsed.sheets,
+                                layout_block_scans)
     result = inventory_area_candidates(
         parsed, max_candidates=max_candidates,
-        extra_boxes=[*block_boxes, *layout_boxes], source_inventory=sources,
+        extra_boxes=[*block_boxes, *layout_boxes, *layout_block_boxes],
+        source_inventory=sources,
     )
-    boxes = [box for box in [*parsed.text_boxes, *block_boxes, *layout_boxes]
+    boxes = [box for box in [*parsed.text_boxes, *block_boxes, *layout_boxes,
+                             *layout_block_boxes]
              if box.layer not in hidden]
     result["view_candidates"] = view_candidates(boxes, normalize_cad_text)
     by_title = {(view["space"], view["title_source_handle"],
@@ -341,5 +347,6 @@ def build_inventory(doc, parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
         "model_direct": len(parsed.text_boxes),
         "model_blocks": len(block_boxes),
         "layout_direct": len(layout_boxes),
+        "layout_blocks": len(layout_block_boxes),
     }
     return result

@@ -44,7 +44,7 @@ def _text_box(entity, *, space: str, path: list[str]) -> TextBox | None:
         return None
 
 
-def expanded_model_text(doc, hidden: set[str]) -> tuple[list[TextBox], dict]:
+def _expanded_insert_text(layout, hidden: set[str], space: str) -> tuple[list[TextBox], dict]:
     """Lê TEXT/MTEXT/ATTRIB de INSERTs sem explodir o arquivo original.
 
     A posição é a transformação efetiva da instância. O caminho de handles
@@ -73,7 +73,7 @@ def expanded_model_text(doc, hidden: set[str]) -> tuple[list[TextBox], dict]:
                 skipped["BLOCK_TEXT_LIMIT"] += 1
                 return
             origin = attr.dxf.get("handle")
-            box = _text_box(attr, space="Model", path=[*path, origin] if origin else path)
+            box = _text_box(attr, space=space, path=[*path, origin] if origin else path)
             if box:
                 boxes.append(box)
 
@@ -94,13 +94,13 @@ def expanded_model_text(doc, hidden: set[str]) -> tuple[list[TextBox], dict]:
                 if virtual.dxftype() == "INSERT":
                     walk(virtual, child_path, depth + 1)
                 else:
-                    box = _text_box(virtual, space="Model", path=child_path)
+                    box = _text_box(virtual, space=space, path=child_path)
                     if box:
                         boxes.append(box)
         except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError):
             skipped["BLOCK_EXPANSION_FAILED"] += 1
 
-    for insert in doc.modelspace().query("INSERT"):
+    for insert in layout.query("INSERT"):
         handle = insert.dxf.get("handle")
         instances = insert.multi_insert() if insert.mcount > 1 else (insert,)
         for instance in instances:
@@ -113,8 +113,29 @@ def expanded_model_text(doc, hidden: set[str]) -> tuple[list[TextBox], dict]:
     }
 
 
+def expanded_model_text(doc, hidden: set[str]) -> tuple[list[TextBox], dict]:
+    """Lê textos de blocos inseridos no Model com origem de cada instância."""
+    return _expanded_insert_text(doc.modelspace(), hidden, "Model")
+
+
+def expanded_layout_text(doc, hidden: set[str]) -> tuple[list[TextBox], dict]:
+    """Lê textos de blocos do papel sem misturá-los com coordenadas do Model."""
+    boxes = []
+    scans = {}
+    for layout in doc.layouts:
+        if layout.name == "Model":
+            continue
+        found, scan = _expanded_insert_text(layout, hidden, layout.name)
+        for box in found:
+            box.sheet_id = f"LAYOUT:{layout.name}"
+        boxes.extend(found)
+        scans[layout.name] = scan
+    return boxes, scans
+
+
 def inventory_sources(doc, hidden: set[str], block_scan: dict,
-                      frames: list[dict] | None = None) -> dict:
+                      frames: list[dict] | None = None,
+                      layout_block_scans: dict | None = None) -> dict:
     """Conta fontes por espaço e registra conteúdo não interpretado."""
     spaces = []
     opaque = []
@@ -147,7 +168,7 @@ def inventory_sources(doc, hidden: set[str], block_scan: dict,
             })
         spaces.append({"name": name, "entity_types": dict(counts),
                        "active_viewports": viewports,
-                       "text_read_state": "DIRECT_AND_BLOCKS" if name == "Model" else "DIRECT_ONLY"})
+                       "text_read_state": "DIRECT_AND_BLOCKS"})
         for entity in layout:
             if not _visible(entity, hidden) or entity.dxftype() not in OPAQUE_TYPES:
                 continue
@@ -183,7 +204,8 @@ def inventory_sources(doc, hidden: set[str], block_scan: dict,
                                "sheet_id": f"LAYOUT:{name}" if name != "Model" else None,
                                "read_state": "OPAQUE"})
     return {"spaces": spaces, "opaque_sources": opaque,
-            "opaque_count": len(opaque), "block_scan": block_scan}
+            "opaque_count": len(opaque), "block_scan": block_scan,
+            "layout_block_scans": layout_block_scans or {}}
 
 
 def direct_layout_text(doc, hidden: set[str]) -> list[TextBox]:

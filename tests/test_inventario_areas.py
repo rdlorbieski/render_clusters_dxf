@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from table_pipeline.folhas import model_frames, sheet_for_point
 from table_pipeline.fontes_inventario import (
-    direct_layout_text, expanded_model_text, inventory_sources,
+    direct_layout_text, expanded_layout_text, expanded_model_text, inventory_sources,
 )
 from table_pipeline.geometry import TextBox
 from table_pipeline.inventario_areas import build_inventory, inventory_area_candidates
@@ -52,6 +52,24 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         layout_source = next(source for source in sources["spaces"]
                              if source["name"] == "Folha 01")
         self.assertEqual(layout_source["entity_types"]["TEXT"], 1)
+
+    def test_bloco_no_layout_mantem_origem_e_espaco_do_papel(self):
+        doc = ezdxf.new()
+        block = doc.blocks.new("TITULO-PAPEL")
+        title = block.add_text("PLANTA TÉRREO", dxfattribs={"height": 2})
+        title.dxf.insert = (3, 4)
+        paper = doc.layouts.new("Folha 02")
+        insert = paper.add_blockref(block.name, (100, 200))
+
+        boxes, scans = expanded_layout_text(doc, set())
+
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual((round(boxes[0].x_min), round(boxes[0].y_min)), (103, 204))
+        self.assertEqual(boxes[0].space, "Folha 02")
+        self.assertEqual(boxes[0].sheet_id, "LAYOUT:Folha 02")
+        self.assertEqual(boxes[0].source_path,
+                         [insert.dxf.handle, title.dxf.handle])
+        self.assertEqual(scans["Folha 02"]["block_text_count"], 1)
 
     def test_coordenadas_de_layout_nao_preenchem_area_do_model(self):
         title = TextBox(0, 100, 200, 110, "PLANTA COBERTURA", height=10,
@@ -105,6 +123,26 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
                          ["1:100", "1:200"])
         self.assertTrue(all(v["duplicate_title_on_sheet"] for v in views))
         self.assertTrue(all(v["coverage"] == "UNKNOWN" for v in views))
+
+    def test_escala_com_pontos_e_escala_em_textos_separados(self):
+        boxes = [
+            TextBox(100, 300, 300, 320,
+                    "PLANTA FORNO ROTATIVO ESCALA........1/200", height=20,
+                    source_handle="A"),
+            TextBox(100, 200, 280, 220, "PLANTA TÉRREO", height=20,
+                    source_handle="B"),
+            TextBox(100, 170, 150, 190, "ESC", height=20,
+                    source_handle="C"),
+            TextBox(360, 170, 430, 190, "1/75", height=20,
+                    source_handle="D"),
+        ]
+
+        views = view_candidates(boxes, normalize_cad_text)
+
+        self.assertEqual([v["scale_state"] for v in views], ["OBSERVED", "OBSERVED"])
+        self.assertEqual([[c["value"] for c in v["scale_candidates"]] for v in views],
+                         [["1/200"], ["1/75"]])
+        self.assertEqual(views[1]["scale_candidates"][0]["label_source_handle"], "C")
 
     def test_build_inventory_liga_relacao_a_candidato_de_vista(self):
         doc = ezdxf.new()
@@ -459,6 +497,21 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
             response = asyncio.run(inventory_areas_endpoint("job-teste"))
         self.assertEqual(response["coverage"], "UNKNOWN")
         self.assertEqual(response["candidates"][0]["area_values_m2"], [180.11])
+
+    def test_endpoint_reabre_dxf_quando_doc_nao_esta_em_memoria(self):
+        parsed = ParsedDWG(
+            qualidade="alta", motivo="", text_height=10, cell=10, gap_cells=2,
+            text_boxes=[TextBox(0, 0, 30, 10, "PLANTA COBERTURA")],
+        )
+        doc = ezdxf.new()
+        with patch("table_pipeline.router.load_parsed_dwg", return_value=parsed), patch(
+            "table_pipeline.router._doc_em_memoria", {}
+        ), patch("table_pipeline.router.recover.readfile", return_value=(doc, None)) as reader:
+            response = asyncio.run(inventory_areas_endpoint("job-disco"))
+
+        reader.assert_called_once()
+        self.assertEqual(response["job_id"], "job-disco")
+        self.assertEqual(response["coverage"], "UNKNOWN")
 
     def test_endpoint_job_expirado(self):
         with patch("table_pipeline.router.load_parsed_dwg", side_effect=FileNotFoundError):

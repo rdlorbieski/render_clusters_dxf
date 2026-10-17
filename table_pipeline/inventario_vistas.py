@@ -7,7 +7,9 @@ from collections import Counter
 
 
 _VIEW = re.compile(r"^(PLANTA|CORTE|FACHADA|DETALHE|ISOMETRICO)\b")
-_SCALE = re.compile(r"\bESC(?:ALA)?\.?\s*[:=]?\s*(1\s*[:/]\s*\d{1,4})\b")
+_SCALE = re.compile(r"\bESC(?:ALA)?[.\s:=]*(1\s*[:/]\s*\d{1,4})\b")
+_SCALE_LABEL = re.compile(r"^ESC(?:ALA)?\.?$")
+_SCALE_NUMBER = re.compile(r"^1\s*[:/]\s*\d{1,4}$")
 
 
 def _kind(text: str) -> str:
@@ -34,12 +36,14 @@ def view_candidates(boxes, normalize) -> list[dict]:
     result = []
     for box, text in titles:
         nearby = []
+        labels = []
+        numbers = []
         for other, other_text in normalized:
             if other.space != box.space or other is box:
                 continue
             if box.sheet_id and other.sheet_id != box.sheet_id:
                 continue
-            if (abs(other.x_min - box.x_min) > 12 * box.height
+            if (abs(other.x_min - box.x_min) > 25 * box.height
                     or not 0 <= box.y_min - other.y_min <= 7 * box.height):
                 continue
             if match := _SCALE.search(other_text):
@@ -48,6 +52,25 @@ def view_candidates(boxes, normalize) -> list[dict]:
                                "source_path": other.source_path,
                                "bbox_dxf": [other.x_min, other.y_min,
                                              other.x_max, other.y_max]})
+            elif _SCALE_LABEL.fullmatch(other_text):
+                labels.append(other)
+            elif _SCALE_NUMBER.fullmatch(other_text):
+                numbers.append((other, other_text))
+        for label in labels:
+            if (abs(label.x_min - box.x_min) > 12 * box.height
+                    or box.y_min - label.y_min > 3 * box.height):
+                continue
+            for number, value in numbers:
+                if (0 < number.x_min - label.x_min <= 25 * box.height
+                        and abs(number.y_min - label.y_min)
+                        <= max(label.height, number.height)):
+                    nearby.append({"value": value.replace(" ", ""),
+                                   "source_handle": number.source_handle,
+                                   "source_path": number.source_path,
+                                   "label_source_handle": label.source_handle,
+                                   "label_source_path": label.source_path,
+                                   "bbox_dxf": [number.x_min, number.y_min,
+                                                 number.x_max, number.y_max]})
         if match := _SCALE.search(text):
             nearby.append({"value": match.group(1).replace(" ", ""),
                            "source_handle": box.source_handle,
