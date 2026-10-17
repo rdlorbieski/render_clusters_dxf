@@ -143,6 +143,97 @@ def _line_rectangles(model, hidden: set[str], markers: list[dict], widths: list[
                     yield (x0, y0, x1, y1), [bottom[4], top[4], *edges]
 
 
+def _covered_length(intervals: list[tuple[float, float]], start: float, end: float) -> float:
+    """Mede a borda coberta sem contar segmentos duplicados duas vezes."""
+    ordered = sorted((max(start, a), min(end, b)) for a, b in intervals
+                     if b > start and a < end)
+    length = 0.0
+    current_start = current_end = None
+    for a, b in ordered:
+        if current_end is None or a > current_end:
+            if current_end is not None:
+                length += current_end - current_start
+            current_start, current_end = a, b
+        else:
+            current_end = max(current_end, b)
+    if current_end is not None:
+        length += current_end - current_start
+    return length
+
+
+def _block_border(block, hidden: set[str]):
+    """Encontra contorno de prancha, inclusive quando uma lateral tem recorte."""
+    groups: dict[str, tuple[list, list]] = {}
+    lines = list(block.query("LINE"))
+    if not 4 <= len(lines) <= 200:
+        return None
+    for entity in lines:
+        layer = entity.dxf.get("layer", "0")
+        if layer in hidden:
+            continue
+        a, b = entity.dxf.start, entity.dxf.end
+        dx, dy = abs(b.x - a.x), abs(b.y - a.y)
+        horizontal, vertical = groups.setdefault(layer, ([], []))
+        if dx > 0 and dy <= max(dx * 1e-5, 1e-6):
+            horizontal.append((min(a.x, b.x), max(a.x, b.x), (a.y + b.y) / 2,
+                               entity.dxf.handle))
+        elif dy > 0 and dx <= max(dy * 1e-5, 1e-6):
+            vertical.append(((a.x + b.x) / 2, min(a.y, b.y), max(a.y, b.y),
+                             entity.dxf.handle))
+    options = []
+    for horizontal, vertical in groups.values():
+        for bottom in sorted(horizontal, key=lambda line: line[1] - line[0], reverse=True)[:16]:
+            for top in horizontal:
+                x0, x1, y0 = bottom[:3]
+                y1 = top[2]
+                width, height = x1 - x0, y1 - y0
+                if height <= 0 or not 0.45 <= width / height <= 2.2:
+                    continue
+                tolerance = width * 0.02
+                if abs(top[0] - x0) > tolerance or abs(top[1] - x1) > tolerance:
+                    continue
+                left = [v for v in vertical if abs(v[0] - x0) <= tolerance]
+                right = [v for v in vertical if abs(v[0] - x1) <= tolerance]
+                if (_covered_length([(v[1], v[2]) for v in left], y0, y1) < height * 0.7
+                        or _covered_length([(v[1], v[2]) for v in right], y0, y1) < height * 0.7):
+                    continue
+                sources = [bottom[3], top[3], *[v[3] for v in left + right]]
+                options.append((width * height, (min(x0, top[0]), y0,
+                                               max(x1, top[1]), y1), sources))
+    if not options:
+        return None
+    _, bounds, sources = max(options, key=lambda value: value[0])
+    return bounds, list(dict.fromkeys(sources))
+
+
+def _block_rectangles(doc, hidden: set[str]):
+    """Aplica o contorno do bloco ao INSERT real no Model."""
+    definitions = {}
+    for insert in doc.modelspace().query("INSERT"):
+        if insert.dxf.get("layer", "0") in hidden:
+            continue
+        name = insert.dxf.name
+        if name not in definitions:
+            try:
+                definitions[name] = _block_border(doc.blocks.get(name), hidden)
+            except KeyError:
+                definitions[name] = None
+        definition = definitions[name]
+        if definition is None:
+            continue
+        local_bounds, sources = definition
+        x0, y0, x1, y1 = local_bounds
+        try:
+            transform = insert.matrix44()
+            corners = [transform.transform((x, y, 0))
+                       for x, y in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))]
+        except (ValueError, ZeroDivisionError):
+            continue
+        xs, ys = [p.x for p in corners], [p.y for p in corners]
+        bounds = min(xs), min(ys), max(xs), max(ys)
+        yield bounds, [insert.dxf.handle, *sources]
+
+
 def geometric_model_frames(doc) -> list[dict]:
     """Exige borda retangular completa e um único identificador dentro dela.
 
@@ -155,16 +246,19 @@ def geometric_model_frames(doc) -> list[dict]:
     if len(markers) < 2:
         return []
     widths = _minimum_widths(markers)
-    candidates: list[tuple[tuple[float, float, float, float], list[str]]] = []
+    candidates: list[tuple[tuple[float, float, float, float], list[str], str]] = []
     for entity in model:
         if entity.dxf.get("layer", "0") in hidden:
             continue
         bounds = _rectangle_from_poly(entity)
         if bounds:
-            candidates.append((bounds, [entity.dxf.handle]))
-    candidates.extend(_line_rectangles(model, hidden, markers, widths))
-    by_marker: dict[str, list[tuple[tuple[float, float, float, float], list[str]]]] = {}
-    for bounds, handles in candidates:
+            candidates.append((bounds, [entity.dxf.handle], "direct"))
+    candidates.extend((bounds, handles, "direct")
+                      for bounds, handles in _line_rectangles(model, hidden, markers, widths))
+    candidates.extend((bounds, handles, "block_border")
+                      for bounds, handles in _block_rectangles(doc, hidden))
+    by_marker: dict[str, list[tuple[tuple[float, float, float, float], list[str], str]]] = {}
+    for bounds, handles, kind in candidates:
         matched = [i for i, marker in enumerate(markers) if _inside(marker, bounds)]
         if len(matched) != 1:
             continue
@@ -172,15 +266,16 @@ def geometric_model_frames(doc) -> list[dict]:
         x0, y0, x1, y1 = bounds
         if x1 - x0 < widths[index] or y1 - y0 < widths[index] * 0.45:
             continue
-        by_marker.setdefault(markers[index]["handle"], []).append((bounds, handles))
+        by_marker.setdefault(markers[index]["handle"], []).append((bounds, handles, kind))
     frames = []
     for handle, options in by_marker.items():
-        bounds, sources = max(options, key=lambda pair: (pair[0][2] - pair[0][0])
-                              * (pair[0][3] - pair[0][1]))
+        bounds, sources, kind = max(options, key=lambda pair: (pair[0][2] - pair[0][0])
+                                    * (pair[0][3] - pair[0][1]))
         x0, y0, x1, y1 = bounds
         # Uma célula do carimbo também pode ser retangular. Folha com pouco
-        # conteúdo legível continua desconhecida até haver outra prova.
-        if sum(x0 <= x <= x1 and y0 <= y <= y1 for x, y in text_points) < 30:
+        # conteúdo só passa quando o bloco comprova o contorno extenso.
+        minimum_texts = 10 if kind == "block_border" else 30
+        if sum(x0 <= x <= x1 and y0 <= y <= y1 for x, y in text_points) < minimum_texts:
             continue
         frames.append({
             "sheet_id": f"MODEL_GEOMETRY:{handle}",

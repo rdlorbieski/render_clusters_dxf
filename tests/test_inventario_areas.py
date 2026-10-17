@@ -65,6 +65,67 @@ class InventoryAreaCandidatesTest(unittest.TestCase):
         self.assertEqual([len(sheet["source_handles"]) for sheet in sheets], [4, 4])
         self.assertEqual(sheet_for_point(300, 350, sheets), sheets[0]["sheet_id"])
 
+    def test_bloco_de_nome_numerico_com_lateral_segmentada(self):
+        doc = ezdxf.new()
+        border = doc.blocks.new(name="434532")
+        border.add_line((0, 0), (1000, 0), dxfattribs={"layer": "FORMATO"})
+        border.add_line((0, 700), (1000, 700), dxfattribs={"layer": "FORMATO"})
+        border.add_line((1000, 0), (1000, 700), dxfattribs={"layer": "FORMATO"})
+        border.add_line((0, 0), (0, 250), dxfattribs={"layer": "FORMATO"})
+        border.add_line((0, 280), (0, 700), dxfattribs={"layer": "FORMATO"})
+        stamp = doc.blocks.new(name="SELO")
+        stamp.add_line((0, 0), (120, 0))
+        stamp.add_line((120, 0), (120, 100))
+        stamp.add_line((120, 100), (0, 100))
+        stamp.add_line((0, 100), (0, 0))
+        model = doc.modelspace()
+        for offset in (0, 1200):
+            model.add_blockref(border.name, (offset, 0))
+            model.add_blockref(stamp.name, (offset + 850, 20))
+            model.add_text("FOLHA:", dxfattribs={"insert": (offset + 900, 70)})
+            for index in range(35):
+                model.add_text(f"ITEM {index}", dxfattribs={"insert": (offset + 100, 150 + index * 12)})
+
+        sheets = model_frames(doc)
+
+        self.assertEqual(len(sheets), 2)
+        self.assertTrue(all(sheet["source_handles"] for sheet in sheets))
+        self.assertEqual(sheet_for_point(100, 400, sheets), sheets[0]["sheet_id"])
+        self.assertEqual(sheet_for_point(1300, 400, sheets), sheets[1]["sheet_id"])
+
+    def test_bloco_sem_contorno_completo_nao_atribui_folha(self):
+        doc = ezdxf.new()
+        border = doc.blocks.new(name="434532")
+        border.add_line((0, 0), (1000, 0))
+        border.add_line((0, 700), (1000, 700))
+        border.add_line((1000, 0), (1000, 700))
+        model = doc.modelspace()
+        for offset in (0, 1200):
+            model.add_blockref(border.name, (offset, 0))
+            model.add_text("FOLHA:", dxfattribs={"insert": (offset + 900, 70)})
+            for index in range(35):
+                model.add_text(f"ITEM {index}", dxfattribs={"insert": (offset + 100, 150 + index * 12)})
+
+        self.assertEqual(model_frames(doc), [])
+
+    def test_bloco_com_contorno_e_pouco_texto_preserva_folha(self):
+        doc = ezdxf.new()
+        border = doc.blocks.new(name="434532")
+        corners = [(0, 0), (1000, 0), (1000, 700), (0, 700)]
+        for a, b in zip(corners, corners[1:] + corners[:1]):
+            border.add_line(a, b)
+        model = doc.modelspace()
+        for offset in (0, 1200):
+            model.add_blockref(border.name, (offset, 0))
+            model.add_text("FOLHA:", dxfattribs={"insert": (offset + 900, 70)})
+            for index in range(12):
+                model.add_text(f"NOTA {index}", dxfattribs={"insert": (offset + 100, 150 + index * 12)})
+
+        sheets = model_frames(doc)
+
+        self.assertEqual(len(sheets), 2)
+        self.assertEqual(sheet_for_point(300, 350, sheets), sheets[0]["sheet_id"])
+
     def test_quadro_que_cobre_duas_folhas_nao_vira_folha(self):
         doc = ezdxf.new()
         model = doc.modelspace()
