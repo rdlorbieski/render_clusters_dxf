@@ -736,7 +736,11 @@ def render_regions_grouped(
     msp = doc.modelspace()
     grupos: list[list[int]] = []
     for i, (regiao, _, _) in enumerate(pedidos):
-        juntos = [g for g in grupos if any(_tocam(regiao, pedidos[j][0]) for j in g)]
+        # A figura compartilhada precisa manter a espessura de cada pedido.
+        # Com DPI alto, a normalização por pixel produz configs diferentes.
+        juntos = [g for g in grupos
+                  if pedidos[g[0]][2] == pedidos[i][2]
+                  and any(_tocam(regiao, pedidos[j][0]) for j in g)]
         grupos = [g for g in grupos if all(g is not x for x in juntos)]
         grupos.append([i] + [j for g in juntos for j in g])
 

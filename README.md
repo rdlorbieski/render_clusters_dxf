@@ -190,6 +190,9 @@ O `run_pipeline` executa, em ordem:
 A qualidade sempre volta na resposta (JSON ou header `X-Qualidade-DWG`).
 O experimento da dimensão pequena fica desligado por padrão e não transforma
 evidência incompleta em aprovação de regra da IT-03.
+`VISAO_RENDER_ESPESSURA_POR_PIXEL=1` normaliza a espessura das linhas para
+renders acima de 200 DPI. Também fica desligado por padrão; o experimento
+compara os mesmos recortes antes de ativar as duas opções.
 
 ---
 
