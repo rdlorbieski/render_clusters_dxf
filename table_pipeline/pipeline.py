@@ -17,6 +17,7 @@ no app de api.py.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 
 from .geometry import (
@@ -376,7 +377,21 @@ def _avaliar_qualidade(doc, msp) -> tuple[str, str]:
     info = analyze_dxf(doc)
     positions = collect_text_positions(msp, layer=None)
     spread = _text_height_spread(msp)
-    return _detect_quality(info, positions, height_spread=spread)
+    sheet_text_count = 0
+    if os.getenv("VISAO_FOLHA_DIMENSAO_PEQUENA", "0") == "1" and info.extents:
+        dx = info.extents[2] - info.extents[0]
+        dy = info.extents[3] - info.extents[1]
+        if min(dx, dy) < 500 and len(positions) >= 20:
+            from .folhas import model_frames, sheet_for_point
+
+            sheets = model_frames(doc)
+            if sheets:
+                sheet_text_count = sum(
+                    sheet_for_point(p.x, p.y, sheets) is not None for p in positions
+                )
+    return _detect_quality(
+        info, positions, height_spread=spread, sheet_text_count=sheet_text_count
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
