@@ -183,11 +183,16 @@ O `run_pipeline` executa, em ordem:
 
 | Qualidade | Critério | Efeito |
 |-----------|----------|--------|
-| **baixa** | paper-space (menor dim < 500), pouquíssimos textos (< 20), ou aspect > 30 | aborta com resposta informativa |
-| **media** | caso intermediário — inclui **mistura de escalas** (dispersão de alturas p90/p10 ≥ 20×, típico de camada topográfica) | processa, mas sinaliza para conferência |
+| **baixa** | menor dimensão < 500 sem evidência de folha suficiente, pouquíssimos textos (< 20), ou aspect > 30 | aborta com resposta informativa |
+| **media** | caso intermediário, incluindo mistura de escalas ou dimensão < 500 com ao menos 20 textos vinculados a molduras, quando `VISAO_FOLHA_DIMENSAO_PEQUENA=1` | processa, mas sinaliza para conferência |
 | **alta** | modelspace bem-formado (menor dim ≥ 5000, aspect ≤ 5, ≥ 200 textos) e sem mistura de escalas | processa com confiança |
 
 A qualidade sempre volta na resposta (JSON ou header `X-Qualidade-DWG`).
+O experimento da dimensão pequena fica desligado por padrão e não transforma
+evidência incompleta em aprovação de regra da IT-03.
+`VISAO_RENDER_ESPESSURA_POR_PIXEL=1` normaliza a espessura das linhas para
+renders acima de 200 DPI. Também fica desligado por padrão; o experimento
+compara os mesmos recortes antes de ativar as duas opções.
 
 ---
 

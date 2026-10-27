@@ -35,6 +35,11 @@ def _oda_binary() -> Path:
 
         return local  # não existe — erro claro em convert_dwg_to_dxf
 
+    if platform.system() == "Darwin":
+        app_bin = Path("/Applications/ODAFileConverter.app/Contents/MacOS/ODAFileConverter")
+        if app_bin.exists():
+            return app_bin
+
     # Linux / Docker: instalado via dpkg em /usr/bin/
     system_bin = Path("/usr/bin/ODAFileConverter")
     if system_bin.exists():
@@ -82,8 +87,9 @@ def convert_dwg_to_dxf(dwg_path: str) -> Path:
             "0",         # sem recursão em subpastas
             "1",         # auditoria/recuperação automática
         ]
-        # No Linux usa xvfb-run para evitar erros de display em ambiente headless
-        if platform.system() != "Windows":
+        # Só Linux headless precisa do display virtual; no macOS o ODA usa
+        # o runtime gráfico nativo mesmo quando chamado pela CLI.
+        if platform.system() == "Linux":
             cmd = ["xvfb-run", "-a"] + oda_cmd
         else:
             cmd = oda_cmd
