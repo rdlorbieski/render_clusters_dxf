@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 
 
 _CALCULATION = re.compile(
@@ -11,6 +12,8 @@ _CALCULATION = re.compile(
     r"(?:(?:DE|DA|DAS|DO|DOS)\s+)?(?:POPULACAO|LOTACAO|SAIDAS?)\b"
 )
 _OTHER_EXIT = re.compile(r"\bSAIDAS?\s+DE\s+(?:FUMACA|AR|CALOR|AGUA)\b")
+_LEVEL = re.compile(r"\b(?:TERREO|SUBSOLO|MEZANINO|SOBRELOJA|COBERTURA)\b")
+_BODY = re.compile(r"\b(?:OCUPACAO|POPULACAO|LOTACAO|CAPACIDADE|CONSIDERA\w*)\b|\bP\s*[=:]")
 
 
 def calculation_candidates(boxes, normalize, *, max_candidates: int = 3000,
@@ -22,7 +25,8 @@ def calculation_candidates(boxes, normalize, *, max_candidates: int = 3000,
     truncated = False
     for box in boxes:
         text = normalize(box.text)
-        if not _CALCULATION.match(text) or _OTHER_EXIT.search(text[:100]):
+        match = _CALCULATION.match(text)
+        if not match or _OTHER_EXIT.search(text[:100]):
             continue
         if len(result) >= max_candidates:
             truncated = True
@@ -45,5 +49,48 @@ def calculation_candidates(boxes, normalize, *, max_candidates: int = 3000,
             "view_id": None,
             "view_relation": "UNKNOWN",
             "coverage": "UNKNOWN",
+            "reference_excerpt": (text[:match.end()] + _BODY.split(
+                text[match.end():], maxsplit=1,
+            )[0])[:max_excerpt_chars],
         })
     return result, truncated
+
+
+def link_calculation_views(candidates: list[dict], views: list[dict], *,
+                           max_view_links: int = 20) -> None:
+    """Relaciona menções literais de nível, sem provar identidade ou cobertura."""
+    if max_view_links < 1:
+        raise ValueError("Limite de vínculos deve ser positivo")
+    by_level = defaultdict(list)
+    for view in views:
+        if view.get("kind") != "PLAN":
+            continue
+        for level in set(_LEVEL.findall(view.get("title", ""))):
+            by_level[(view.get("space"), level)].append(view)
+    for candidate in candidates:
+        levels = sorted(set(_LEVEL.findall(candidate["reference_excerpt"])))
+        matching = {}
+        for level in levels:
+            for view in by_level[(candidate.get("space"), level)]:
+                matching[view["view_id"]] = view
+        selected = list(matching.values())[:max_view_links]
+        candidate["mentioned_levels"] = levels
+        candidate["view_links_truncated"] = len(matching) > max_view_links
+        candidate["referenced_view_candidates"] = [{
+            "view_id": view["view_id"], "title": view["title"],
+            "sheet_id": view.get("sheet_id"), "space": view.get("space"),
+            "title_source_handle": view.get("title_source_handle"),
+            "title_bbox_dxf": view.get("title_bbox_dxf"),
+        } for view in selected]
+        # A moldura demonstra apenas folhas distintas, não ausência do cálculo
+        # ao lado de outra vista nem equivalência de pavimentos ou setores.
+        known_sheets = bool(candidate.get("sheet_id")) and all(
+            view.get("sheet_id") for view in selected
+        )
+        candidate["reference_sheet_relation"] = (
+            "CANDIDATE_OTHER_SHEET"
+            if len(levels) == 1 and selected and known_sheets
+            and not candidate["view_links_truncated"]
+            and all(view["sheet_id"] != candidate["sheet_id"] for view in selected)
+            else "UNKNOWN"
+        )

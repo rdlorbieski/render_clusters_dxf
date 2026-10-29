@@ -6,11 +6,54 @@ import ezdxf
 
 from table_pipeline.geometry import TextBox, collect_text_boxes
 from table_pipeline.inventario_areas import build_inventory, normalize_cad_text
-from table_pipeline.inventario_conteudos import calculation_candidates
+from table_pipeline.inventario_conteudos import calculation_candidates, link_calculation_views
 from table_pipeline.parsed_dwg import ParsedDWG
 
 
 class CalculationInventoryTest(unittest.TestCase):
+    @staticmethod
+    def view(view_id="TERREO", sheet="F2", space="Model"):
+        return {"view_id": view_id, "kind": "PLAN", "title": "PLANTA TERREO",
+                "sheet_id": sheet, "space": space}
+
+    def test_nivel_em_outra_folha_e_candidato_nao_prova_de_falha(self):
+        box = TextBox(0, 0, 20, 2,
+                      "CALCULO DE SAIDAS GALPAO 1 TERREO OCUPACAO C-2",
+                      sheet_id="F1")
+        candidates, _ = calculation_candidates([box], normalize_cad_text)
+        link_calculation_views(candidates, [self.view()])
+        candidate = candidates[0]
+        self.assertEqual(candidate["mentioned_levels"], ["TERREO"])
+        self.assertEqual(candidate["reference_sheet_relation"], "CANDIDATE_OTHER_SHEET")
+        self.assertEqual(candidate["view_relation"], "UNKNOWN")
+        self.assertIsNone(candidate["view_id"])
+        self.assertEqual(candidate["coverage"], "UNKNOWN")
+
+    def test_sem_folha_multiplos_niveis_e_mesma_folha_nao_inferem_conflito(self):
+        for text, sheet, views in [
+            ("CALCULO DE SAIDAS TERREO", None, [self.view()]),
+            ("CALCULO DE SAIDAS TERREO", "F1", [self.view(sheet="F1")]),
+            ("CALCULO DE SAIDAS TERREO E SUBSOLO", "F1", [self.view()]),
+            ("CALCULO DE SAIDAS TERREO", "F1", [self.view(space="Layout1")]),
+        ]:
+            with self.subTest(text=text, sheet=sheet, views=views):
+                candidates, _ = calculation_candidates(
+                    [TextBox(0, 0, 20, 2, text, sheet_id=sheet)], normalize_cad_text,
+                )
+                link_calculation_views(candidates, views)
+                self.assertEqual(candidates[0]["reference_sheet_relation"], "UNKNOWN")
+
+    def test_limite_e_mencao_no_corpo_nao_geram_associacao(self):
+        boxes = [TextBox(0, 0, 20, 2, "CALCULO DE SAIDAS TERREO", sheet_id="F1"),
+                 TextBox(0, 0, 20, 2, "CALCULO DE SAIDAS POPULACAO DO TERREO 10", sheet_id="F1")]
+        candidates, _ = calculation_candidates(boxes, normalize_cad_text)
+        link_calculation_views(candidates, [self.view("A"), self.view("B")], max_view_links=1)
+        self.assertTrue(candidates[0]["view_links_truncated"])
+        self.assertEqual(candidates[0]["reference_sheet_relation"], "UNKNOWN")
+        self.assertEqual(candidates[1]["mentioned_levels"], [])
+        with self.assertRaises(ValueError):
+            link_calculation_views(candidates, [], max_view_links=0)
+
     def test_distingue_calculo_de_mencao_em_carimbo_ou_nota(self):
         texts = [
             "CÁLCULO DE SAÍDAS DE EMERGÊNCIA\\PGALPÃO 1 - TÉRREO",
