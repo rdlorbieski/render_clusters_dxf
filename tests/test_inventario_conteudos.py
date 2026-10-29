@@ -6,11 +6,34 @@ import ezdxf
 
 from table_pipeline.geometry import TextBox, collect_text_boxes
 from table_pipeline.inventario_areas import build_inventory, normalize_cad_text
-from table_pipeline.inventario_conteudos import calculation_candidates, link_calculation_views
+from table_pipeline.inventario_conteudos import (
+    calculation_candidates, link_calculation_views, recalque_candidates,
+)
 from table_pipeline.parsed_dwg import ParsedDWG
 
 
 class CalculationInventoryTest(unittest.TestCase):
+    def test_recalque_so_classifica_rotulo_explicito_e_nunca_implantacao(self):
+        texts = ["DETALHE DO REGISTRO DE RECALQUE", "LEGENDA HR RECALQUE",
+                 "ISOMETRICO DO RECALQUE", "HR", "H.R.",
+                 "HIDRANTE DE RECALQUE", "NOTA: VER DETALHE DO RECALQUE",
+                 "EXTINTOR", "HIDRANTE DE PAREDE"]
+        boxes = [TextBox(0, i, 20, i + 1, text, source_handle=str(i),
+                         sheet_id="F1", space="Layout1") for i, text in enumerate(texts)]
+        candidates, truncated = recalque_candidates(boxes, normalize_cad_text)
+        self.assertEqual(len(candidates), 7)
+        self.assertEqual([c["source_role"] for c in candidates], [
+            "EXPLICIT_DETAIL_LABEL", "EXPLICIT_LEGEND_LABEL", "EXPLICIT_ISOMETRIC_LABEL",
+            "SHORT_LABEL", "SHORT_LABEL", "UNKNOWN", "UNKNOWN",
+        ])
+        self.assertTrue(all(c["implantation_state"] == "UNKNOWN" for c in candidates))
+        self.assertTrue(all(c["space"] == "Layout1" for c in candidates))
+        self.assertFalse(truncated)
+        limited, truncated = recalque_candidates(boxes, normalize_cad_text, max_candidates=1)
+        self.assertEqual(len(limited), 1)
+        self.assertTrue(truncated)
+        with self.assertRaises(ValueError):
+            recalque_candidates(boxes, normalize_cad_text, max_excerpt_chars=0)
     @staticmethod
     def view(view_id="TERREO", sheet="F2", space="Model"):
         return {"view_id": view_id, "kind": "PLAN", "title": "PLANTA TERREO",

@@ -94,3 +94,40 @@ def link_calculation_views(candidates: list[dict], views: list[dict], *,
             and all(view["sheet_id"] != candidate["sheet_id"] for view in selected)
             else "UNKNOWN"
         )
+
+
+def recalque_candidates(boxes, normalize, *, max_candidates: int = 3000,
+                        max_excerpt_chars: int = 1200) -> tuple[list[dict], bool]:
+    """Texto de recalque não comprova símbolo implantado, mesmo dentro da folha."""
+    if max_candidates < 1 or max_excerpt_chars < 1:
+        raise ValueError("Limites de candidatos e de texto devem ser positivos")
+    result = []
+    for box in boxes:
+        text = normalize(box.text)
+        short_label = bool(re.fullmatch(r"H\.?\s*R\.?", text))
+        if not re.search(r"\bRECALQUE\b", text) and not short_label:
+            continue
+        if len(result) >= max_candidates:
+            return result, True
+        role = "SHORT_LABEL" if short_label else "UNKNOWN"
+        # Só classifica a própria entidade. Proximidade de uma legenda ou de
+        # um título não demonstra que o símbolo pertença àquela vista.
+        for prefix, explicit_role in (("DETALHE", "EXPLICIT_DETAIL_LABEL"),
+                                      ("LEGENDA", "EXPLICIT_LEGEND_LABEL"),
+                                      ("ISOMETRICO", "EXPLICIT_ISOMETRIC_LABEL")):
+            if re.match(rf"^{prefix}\b", text) and "RECALQUE" in text[:200]:
+                role = explicit_role
+                break
+        result.append({
+            "kind": "RECALQUE_TEXT", "target_rules": ["HID_03"],
+            "text_excerpt": text[:max_excerpt_chars],
+            "text_truncated": len(text) > max_excerpt_chars,
+            "source_role": role,
+            "bbox_dxf": [box.x_min, box.y_min, box.x_max, box.y_max],
+            "bbox_state": "ESTIMATED_TEXT_BOX",
+            "source_handle": box.source_handle, "source_path": box.source_path,
+            "space": box.space, "sheet_id": box.sheet_id,
+            "view_id": None, "view_relation": "UNKNOWN",
+            "implantation_state": "UNKNOWN", "coverage": "UNKNOWN",
+        })
+    return result, False
