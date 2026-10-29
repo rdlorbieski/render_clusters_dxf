@@ -17,6 +17,7 @@ from .fontes_inventario import (
     direct_layout_text, expanded_layout_text, expanded_model_text, inventory_sources,
 )
 from .inventario_vistas import view_candidates
+from .inventario_conteudos import calculation_candidates
 
 
 _DECIMAL = re.compile(r"(?<!\d)(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?!\d)")
@@ -342,6 +343,10 @@ def build_inventory(doc, parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
                              *layout_block_boxes]
              if box.layer not in hidden]
     result["view_candidates"] = view_candidates(boxes, normalize_cad_text)
+    result["content_candidates"], content_truncated = calculation_candidates(
+        boxes, normalize_cad_text, max_candidates=max_candidates,
+    )
+    result["content_candidates_truncated"] = content_truncated
     by_title = {(view["space"], view["title_source_handle"],
                  tuple(view["title_bbox_dxf"])): view["view_id"]
                 for view in result["view_candidates"]}
