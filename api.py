@@ -147,14 +147,17 @@ _MIXED_SCALE_SPREAD = 20.0
 
 
 def _detect_quality(
-    info, positions: list | None = None, height_spread: float | None = None
+    info,
+    positions: list | None = None,
+    height_spread: float | None = None,
+    sheet_text_count: int = 0,
 ) -> tuple[str, str]:
     """
     Classifica automaticamente a qualidade do DXF como 'alta', 'media' ou 'baixa'
     baseado em sinais estruturais. Retorna (qualidade, motivo).
 
     Sinais:
-    - paper-space (min < 500): baixa — densidade colapsa, escala minúscula
+    - menor dimensão < 500: baixa, salvo quando há textos vinculados a uma folha
     - aspect ratio extremo (>30): baixa — clusters mal-distribuídos no eixo longo
     - mistura de escalas de texto (height_spread alto): rebaixa 'alta' → 'media'
     - modelspace amplo + aspect razoável + boa contagem: alta
@@ -189,13 +192,19 @@ def _detect_quality(
             "que o conversor não resolveu. Quadros, carimbos e legendas podem não aparecer."
         )
 
-    # Paper space: coordenadas na escala da folha de papel (mm), não do projeto real
+    # A unidade do DWG pode ser metro ou milímetro. A dimensão isolada não prova
+    # que o conteúdo esteja em paper space nem que uma folha seja ilegível.
     if shorter < 500:
+        if sheet_text_count >= 20 and aspect <= 30:
+            return "media", (
+                f"Menor dimensão de {shorter:.0f} unidades; "
+                f"{sheet_text_count} textos vinculados a molduras de folhas. "
+                "A leitura pode prosseguir; é necessário conferir os recortes."
+            )
         return "baixa", (
-            f"Arquivo em paper space (escala de impressão): a menor dimensão é "
-            f"{shorter:.0f} unidades — equivalente a uma folha de papel em milímetros. "
-            "As coordenadas não representam o modelo real, dificultando a localização "
-            "de quadros e carimbos automaticamente."
+            f"A menor dimensão é {shorter:.0f} unidades. Essa medida não determina "
+            "a unidade do desenho nem comprova a ausência de plantas. O limiar "
+            "impediu a leitura automática sem evidência adicional de folhas."
         )
 
     # Planta muito estreita em relação ao comprimento

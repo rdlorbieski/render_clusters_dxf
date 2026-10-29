@@ -17,6 +17,7 @@ no app de api.py.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 
 from .geometry import (
@@ -376,7 +377,21 @@ def _avaliar_qualidade(doc, msp) -> tuple[str, str]:
     info = analyze_dxf(doc)
     positions = collect_text_positions(msp, layer=None)
     spread = _text_height_spread(msp)
-    return _detect_quality(info, positions, height_spread=spread)
+    sheet_text_count = 0
+    if os.getenv("VISAO_FOLHA_DIMENSAO_PEQUENA", "0") == "1" and info.extents:
+        dx = info.extents[2] - info.extents[0]
+        dy = info.extents[3] - info.extents[1]
+        if min(dx, dy) < 500 and len(positions) >= 20:
+            from .folhas import model_frames, sheet_for_point
+
+            sheets = model_frames(doc)
+            if sheets:
+                sheet_text_count = sum(
+                    sheet_for_point(p.x, p.y, sheets) is not None for p in positions
+                )
+    return _detect_quality(
+        info, positions, height_spread=spread, sheet_text_count=sheet_text_count
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -632,12 +647,23 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
                 doc, region, raio_th * local_h_regiao, regiao_max_ent, bbox_cache,
             )
         side_ref = max(t.width, t.height, result.cell)
-        config = build_config(
-            color_policy=color_policy, min_lineweight=suggest_lineweight(side_ref, 200)
-        )
-        # DPI dinâmico por tabela (altura do texto desta tabela)
+        # Em desenhos pequenos o DPI chega a milhares. Uma linha mínima de
+        # 0,25 pt passa a cobrir dezenas de pixels e pode esconder as letras.
         local_h = t.text_height if t.text_height > 0 else result.text_height
-        pedidos.append((region, legible_dpi(local_h), config))
+        dpi = legible_dpi(local_h)
+        lineweight = suggest_lineweight(side_ref, 200)
+        scaling = 1.0
+        if os.getenv("VISAO_RENDER_ESPESSURA_POR_PIXEL", "0") == "1":
+            longer = max(region[2] - region[0], region[3] - region[1])
+            effective_dpi = max(min(dpi, int(MAX_OUTPUT_PX * 72 / longer)), 20)
+            if effective_dpi > 200:
+                lineweight = 0.7 * 72 / effective_dpi
+                scaling = 200 / effective_dpi
+        config = build_config(
+            color_policy=color_policy, min_lineweight=lineweight,
+            lineweight_scaling=scaling,
+        )
+        pedidos.append((region, dpi, config))
 
     if os.getenv("VISAO_RENDER_AGRUPADO", "0") == "1":
         # Regiões vizinhas se sobrepõem muito: desenhar cada grupo uma vez (nota 033

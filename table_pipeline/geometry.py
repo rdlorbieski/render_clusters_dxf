@@ -75,6 +75,11 @@ class TextBox:
     y_max: float
     text: str
     height: float = 1.0   # altura da fonte (unidades DXF) — escala do texto
+    source_handle: str | None = None
+    layer: str | None = None
+    sheet_id: str | None = None
+    space: str = "Model"
+    source_path: list[str] = field(default_factory=list)
 
     @property
     def cx(self) -> float:
@@ -113,7 +118,10 @@ def collect_text_boxes(msp, char_w_factor: float = 0.62) -> list[TextBox]:
             n_lines = max(len(lines), 1)
             w = max_chars * h * char_w_factor
             ht = n_lines * h * 1.4
-            boxes.append(TextBox(ins.x, ins.y, ins.x + w, ins.y + ht, raw, height=h))
+            boxes.append(TextBox(
+                ins.x, ins.y, ins.x + w, ins.y + ht, raw, height=h,
+                source_handle=e.dxf.get("handle"), layer=e.dxf.get("layer"),
+            ))
         except Exception:
             continue
     if os.getenv("VISAO_BUSCA_LE_BLOCOS", "0") == "1":

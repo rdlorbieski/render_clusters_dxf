@@ -52,3 +52,9 @@ docker-compose*.yml
 # Scripts auxiliares fora do escopo da API
 extract_region.py
 render_text_clusters.py
+
+# Contexto e evidências privados, fora do repositório e da imagem
+.spec/
+_pessoal/
+__pessoal/
+.env.homolog
