@@ -412,6 +412,7 @@ class TabelaRegraIn(BaseModel):
 class RenderFinalRequest(BaseModel):
     job_id: str
     resultados: dict[str, list[TabelaRegraIn]]
+    include_recalque_context: bool = False
 
 
 def _tabela_in_to_table(t: TabelaRegraIn) -> Table:
@@ -563,6 +564,18 @@ async def render_final_endpoint(body: RenderFinalRequest):
         cell=parsed.cell,
     )
 
+    context_report = None
+    if body.include_recalque_context:
+        from .recortes_recalque import render_recalque_context
+
+        group = "HIDRANTES_MANGOTINHOS"
+        if body.resultados.get(group):
+            extra, context_report = render_recalque_context(doc, build_inventory(doc, parsed))
+            rendered.extend(extra)
+            manifest_por_regra.setdefault(group, []).extend(r["name"] for r in extra)
+        else:
+            context_report = {"version": 1, "status": "NO_EXISTING_GROUP", "attempts": []}
+
     cleanup_job(body.job_id)
 
     info_por_nome = {
@@ -576,6 +589,7 @@ async def render_final_endpoint(body: RenderFinalRequest):
                 "y_max": round(r["bbox"][3], 2),
             },
             "keywords": r["keywords"],
+            **({"provenance": r["provenance"]} if "provenance" in r else {}),
         }
         for r in rendered
     }
@@ -591,6 +605,8 @@ async def render_final_endpoint(body: RenderFinalRequest):
                 for regra, nomes in manifest_por_regra.items()
             },
         }
+        if context_report is not None:
+            manifest["recalque_context"] = context_report
         zf.writestr(
             "manifest.json",
             json.dumps(manifest, ensure_ascii=False, indent=2),

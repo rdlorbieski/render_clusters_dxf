@@ -123,6 +123,7 @@ def recalque_candidates(boxes, normalize, *, max_candidates: int = 3000,
                 break
         result.append({
             "kind": "RECALQUE_TEXT", "target_rules": ["HID_03"],
+            "text_height": box.height,
             "text_excerpt": text[:max_excerpt_chars],
             "text_truncated": len(text) > max_excerpt_chars,
             "source_role": role,
