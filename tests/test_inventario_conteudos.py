@@ -13,6 +13,21 @@ from table_pipeline.parsed_dwg import ParsedDWG
 
 
 class CalculationInventoryTest(unittest.TestCase):
+    def test_hr_em_chamada_composta_preserva_incerteza_e_origem(self):
+        texts = ["HR DE COLUNA", "DISTÂNCIA DE HR ATÉ PASSEIO 50CM VER DETALHE FOLHA 02",
+                 "VER H.R. NA PLANTA", "SHR", "HR1", "HID Ø63mm"]
+        boxes = [TextBox(0, i, 20, i + 1, text, source_handle=str(i),
+                         source_path=[str(i)], space="Model")
+                 for i, text in enumerate(texts)]
+        candidates, truncated = recalque_candidates(boxes, normalize_cad_text)
+        self.assertEqual([c["source_handle"] for c in candidates], ["0", "1", "2"])
+        self.assertFalse(truncated)
+        for candidate in candidates:
+            self.assertEqual(candidate["source_role"], "UNKNOWN")
+            self.assertEqual(candidate["implantation_state"], "UNKNOWN")
+            self.assertEqual(candidate["coverage"], "UNKNOWN")
+            self.assertEqual(candidate["source_path"], [candidate["source_handle"]])
+
     def test_recalque_so_classifica_rotulo_explicito_e_nunca_implantacao(self):
         texts = ["DETALHE DO REGISTRO DE RECALQUE", "LEGENDA HR RECALQUE",
                  "ISOMETRICO DO RECALQUE", "HR", "H.R.",

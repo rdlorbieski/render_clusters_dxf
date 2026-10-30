@@ -105,7 +105,10 @@ def recalque_candidates(boxes, normalize, *, max_candidates: int = 3000,
     for box in boxes:
         text = normalize(box.text)
         short_label = bool(re.fullmatch(r"H\.?\s*R\.?", text))
-        if not re.search(r"\bRECALQUE\b", text) and not short_label:
+        # A chamada pode integrar uma nota de locação ou um nome composto.
+        # Recuperá-la como fonte não demonstra que o símbolo esteja implantado.
+        has_hr_reference = bool(re.search(r"(?<!\w)H\.?\s*R\.?(?!\w)", text))
+        if not re.search(r"\bRECALQUE\b", text) and not has_hr_reference:
             continue
         if len(result) >= max_candidates:
             return result, True
