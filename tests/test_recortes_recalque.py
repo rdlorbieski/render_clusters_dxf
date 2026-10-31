@@ -9,13 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import ezdxf
-from PIL import Image
+from PIL import Image, PngImagePlugin, UnidentifiedImageError
 
 from table_pipeline.geometry import collect_text_boxes
 from table_pipeline.inventario_conteudos import recalque_candidates
 from table_pipeline.inventario_areas import normalize_cad_text
 from table_pipeline.parsed_dwg import ParsedDWG
-from table_pipeline.recortes_recalque import render_recalque_context, select_sources
+from table_pipeline.recortes_recalque import image_content_key, render_recalque_context, select_sources
 from table_pipeline.router import RenderFinalRequest, render_final_endpoint
 
 
@@ -49,7 +49,7 @@ class RecalqueContextTest(unittest.TestCase):
     def test_dense_anchor_does_not_bypass_entity_cap(self):
         for _ in range(4):
             self.doc.modelspace().add_line((0, 0), (1, 0))
-        with patch.dict(os.environ, {'VISAO_RECALQUE_MAX_ENTIDADES': '1', 'VISAO_RECALQUE_MAX_IMAGENS': '1'}), patch('table_pipeline.recortes_recalque.render_overview_with_rects') as render:
+        with patch.dict(os.environ, {'VISAO_RECALQUE_MAX_ENTIDADES': '1', 'VISAO_RECALQUE_MAX_IMAGENS': '1', 'VISAO_RECALQUE_MAX_CANDIDATOS': '1'}), patch('table_pipeline.recortes_recalque.render_overview_with_rects') as render:
             output, report = render_recalque_context(self.doc, self.inventory)
         self.assertEqual(output, [])
         self.assertEqual(report['attempts'][0]['status'], 'ENTITY_LIMIT')
@@ -65,6 +65,86 @@ class RecalqueContextTest(unittest.TestCase):
         with patch.dict(os.environ, {'VISAO_RECALQUE_RAIO_TH': 'nan'}):
             with self.assertRaises(ValueError):
                 render_recalque_context(self.doc, self.inventory)
+
+    @staticmethod
+    def png(pixel=None, metadata=None):
+        image = Image.new('RGBA', (20, 20), 'white')
+        if pixel is not None:
+            image.putpixel(pixel, (0, 0, 0, 255))
+        output = io.BytesIO()
+        image.save(output, format='PNG', pnginfo=metadata)
+        return output.getvalue()
+
+    def test_uniform_image_rejected_but_one_pixel_preserved(self):
+        self.assertIsNone(image_content_key(self.png()))
+        self.assertIsNotNone(image_content_key(self.png((10, 10))))
+        transparent = Image.new('RGBA', (20, 20), (0, 0, 0, 0))
+        transparent.putpixel((3, 3), (255, 0, 0, 0))
+        output = io.BytesIO()
+        transparent.save(output, format='PNG')
+        self.assertIsNone(image_content_key(output.getvalue()))
+
+    def test_content_identity_ignores_metadata_not_visual_differences(self):
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text('source', 'outra folha')
+        self.assertEqual(image_content_key(self.png((10, 10))),
+                         image_content_key(self.png((10, 10), metadata)))
+        self.assertNotEqual(image_content_key(self.png((10, 10))),
+                            image_content_key(self.png((11, 10))))
+        with self.assertRaises(UnidentifiedImageError):
+            image_content_key(b'arquivo corrompido')
+
+    def test_rejected_images_free_slots_but_preserve_source_trace(self):
+        source = self.inventory['recalque_candidates'][0]
+        self.inventory = {'recalque_candidates': [
+            {**source, 'source_handle': str(i), 'source_path': [str(i)]}
+            for i in range(4)
+        ]}
+        images = iter([self.png(), self.png((10, 10)), self.png((10, 10)),
+                       self.png((11, 10))])
+
+        def render(doc, rects, path, **kwargs):
+            Path(path).write_bytes(next(images))
+            return True
+
+        with patch.dict(os.environ, {'VISAO_RECALQUE_MAX_IMAGENS': '2',
+                                    'VISAO_RECALQUE_MAX_CANDIDATOS': '4'}), patch(
+                'table_pipeline.recortes_recalque.render_overview_with_rects',
+                side_effect=render):
+            output, report = render_recalque_context(self.doc, self.inventory)
+        self.assertEqual([a['status'] for a in report['attempts']],
+                         ['EMPTY_IMAGE', 'RENDERED', 'DUPLICATE_IMAGE', 'RENDERED'])
+        self.assertEqual([r['name'] for r in output],
+                         ['recalque_contexto_02.png', 'recalque_contexto_04.png'])
+        self.assertEqual(report['attempts'][2]['duplicate_of'], output[0]['name'])
+        self.assertEqual(report['attempts'][2]['source_path'], ['2'])
+        self.assertFalse(report['candidate_budget_reached'])
+
+    def test_candidate_budget_prevents_unbounded_retries(self):
+        def render(doc, rects, path, **kwargs):
+            Path(path).write_bytes(self.png())
+            return True
+
+        with patch.dict(os.environ, {'VISAO_RECALQUE_MAX_CANDIDATOS': '1'}), patch(
+                'table_pipeline.recortes_recalque.render_overview_with_rects',
+                side_effect=render) as renderer:
+            output, report = render_recalque_context(self.doc, self.inventory)
+        self.assertEqual(output, [])
+        self.assertEqual(renderer.call_count, 1)
+        self.assertTrue(report['candidate_budget_reached'])
+
+    def test_stops_when_valid_slots_are_filled(self):
+        def render(doc, rects, path, **kwargs):
+            Path(path).write_bytes(self.png((10, 10)))
+            return True
+
+        with patch.dict(os.environ, {'VISAO_RECALQUE_MAX_IMAGENS': '1',
+                                    'VISAO_RECALQUE_MAX_CANDIDATOS': '4'}), patch(
+                'table_pipeline.recortes_recalque.render_overview_with_rects',
+                side_effect=render) as renderer:
+            output, report = render_recalque_context(self.doc, self.inventory)
+        self.assertEqual(len(output), 1)
+        self.assertEqual(renderer.call_count, 1)
 
     def endpoint(self, enabled, has_group):
         table = dict(score=1, keyword_count=1, text_count=1, text_height=1,
