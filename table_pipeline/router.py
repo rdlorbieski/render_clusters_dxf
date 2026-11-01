@@ -176,6 +176,7 @@ def _empacotar_zip(result: PipelineResult, rendered: list[dict]) -> Response:
                         "y_max": round(y1, 2),
                     },
                     "keywords": r["keywords"],
+                    **({"provenance": r["provenance"]} if "provenance" in r else {}),
                 }
             )
         zf.writestr(

@@ -231,6 +231,30 @@ A pasta `docs/` traz diagramas do fluxo (HTML). Alguns scripts CLI de apoio (`ex
 
 ## Limitações conhecidas
 
+### Origem dos textos no render
+
+Com `VISAO_TEXTO_PROVENIENCIA=1`, o render comum acrescenta `provenance` às
+entradas dos manifests de `/tables/extract` e `/tables/render-final`. O padrão é
+desligado. A opção enriquece metadados e preserva os pixels do PNG.
+
+O objeto contém `image_sha256`, `component_bbox_dxf`, `rendered_bbox_dxf` e os
+textos vetoriais que intersectam a janela final. Cada texto traz tipo de entidade,
+camada, caminho dos identificadores de origem, posição e limites em WCS. O caminho
+distingue instâncias diferentes do mesmo bloco. `clip_state=PARTIAL` indica que
+parte do texto pode ter ficado fora da imagem.
+
+Os limites de textos por imagem/documento, profundidade e instâncias de blocos
+estão em `.env.example`. Truncamentos e falhas de transformação ficam explícitos.
+`coverage=UNKNOWN` e `visual_legibility=NOT_VERIFIED` preservam a distinção entre
+texto extraído, texto legível na imagem e conformidade da planta. Esses dados
+servem para conferir a origem de uma afirmação, sem provar ausência no DWG inteiro.
+
+Este recurso enriquece `render_tables`. Os complementos `RECALQUE_TEXT` mantêm
+seu esquema próprio de proveniência. Consumidores devem identificar o esquema
+pelo campo `kind` antes de ler seus campos.
+
+### Outras limitações
+
 - **Arquivos grandes são lentos.** Pranchas com centenas de milhares de entidades (DWG de dezenas de MB) podem levar **>2 min** de ponta a ponta. Se você chama a API por HTTP, use um **read timeout generoso (≥ 180–300 s)** no cliente.
 - **Mistura de escalas** (projeto + levantamento topográfico no mesmo arquivo) é detectada e rebaixa a qualidade para `media` — os resultados merecem conferência.
 - **DWG exige o ODA File Converter** instalado; sem ele, entradas `.dwg` retornam `422`.
