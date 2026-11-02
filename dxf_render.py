@@ -709,6 +709,19 @@ def _tocam(a, b) -> bool:
     return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
 
 
+def _bounded_render_dpi(width: float, height: float, dpi: int, max_px: int) -> float:
+    """Mantém o comportamento normal sem deixar o piso de DPI furar o teto."""
+    import math
+
+    if not all(math.isfinite(value) and value > 0 for value in (width, height, dpi, max_px)):
+        raise ValueError("Dimensões, DPI e teto de pixels precisam ser positivos e finitos.")
+    limit = max_px * 72 / max(width, height)
+    if limit < 20:
+        # O piso antigo de 20 DPI produzia imagens de centenas de megapixels.
+        return min(float(dpi), math.nextafter(limit, 0))
+    return max(min(dpi, int(limit)), 20)
+
+
 def render_regions_grouped(
     doc,
     pedidos: list[tuple[tuple[float, float, float, float], int, Configuration]],
@@ -766,7 +779,7 @@ def render_regions_grouped(
             # Mesma regra do render individual: região sem entidade não vira imagem.
             if rw <= 0 or rh <= 0 or not filter_entities_by_bbox(msp, pedidos[j][0], cache=bbox_cache):
                 continue
-            eff_dpi = max(min(dpi, int(max_px * 72 / max(rw, rh))), 20)
+            eff_dpi = _bounded_render_dpi(rw, rh, dpi, max_px)
             fig.set_size_inches(rw / 72.0, rh / 72.0)
             ax.set_xlim(rx0, rx1)
             ax.set_ylim(ry0, ry1)
@@ -844,9 +857,7 @@ def render_overview_with_rects(
 
     # figsize proporcional à região (não força quadrado — overview pode ser
     # retangular). Limita o lado maior a max_px.
-    longer = max(rw, rh)
-    eff_dpi = min(dpi, int(max_px * 72 / longer)) if longer > 0 else dpi
-    eff_dpi = max(eff_dpi, 20)
+    eff_dpi = _bounded_render_dpi(rw, rh, dpi, max_px)
     fig_w = rw / 72.0
     fig_h = rh / 72.0
     fig = _MplFigure(figsize=(fig_w, fig_h))
