@@ -543,7 +543,7 @@ def legible_dpi(text_height: float) -> int:
     return max(int(TARGET_TEXT_PX * 72 / text_height), MIN_DPI)
 
 
-def _regiao_capada(doc, bbox, raio, max_ent, cache):
+def _regiao_capada(doc, bbox, raio, max_ent, cache, region_index=None):
     """Expande `bbox` em `raio` unidades por lado, encolhendo até caber no teto.
 
     Cresce simétrico e para quando o nº de entidades da região passa de
@@ -559,7 +559,8 @@ def _regiao_capada(doc, bbox, raio, max_ent, cache):
     from dxf_render import filter_entities_by_bbox
 
     def n_ent(b):
-        return len(list(filter_entities_by_bbox(doc.modelspace(), b, cache=cache)))
+        return (region_index.count(b) if region_index is not None
+                else len(filter_entities_by_bbox(doc.modelspace(), b, cache=cache)))
 
     alvo = (bbox[0] - raio, bbox[1] - raio, bbox[2] + raio, bbox[3] + raio)
     cabe = lambda b: n_ent(b) <= max_ent
@@ -576,7 +577,7 @@ def _regiao_capada(doc, bbox, raio, max_ent, cache):
     return tuple(bbox[i] + lo * (alvo[i] - bbox[i]) for i in range(4))
 
 
-def _render_um(doc, region, dpi, config, bbox_cache) -> bytes | None:
+def _render_um(doc, region, dpi, config, bbox_cache, region_index=None) -> bytes | None:
     """Uma região, pelo caminho de sempre (arquivo temporário)."""
     import os
     import tempfile
@@ -593,6 +594,7 @@ def _render_um(doc, region, dpi, config, bbox_cache) -> bytes | None:
             max_px=MAX_OUTPUT_PX,
             config=config,
             bbox_cache=bbox_cache,
+            region_index=region_index,
             verbose=False,
         )
         if not ok:
@@ -619,7 +621,7 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
     """
     import os
     from ezdxf import bbox
-    from dxf_render import build_config, suggest_lineweight
+    from dxf_render import RegionEntityIndex, build_config, suggest_lineweight
     from ezdxf.addons.drawing.config import ColorPolicy
 
     if not result.tables:
@@ -635,6 +637,7 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
     # o tempo e estoura o timeout do cliente. Reutilizar o cache paga o custo do
     # índice uma única vez. Medido em prancha de 187k entidades: 117s → 46s.
     bbox_cache = bbox.Cache()
+    region_index = RegionEntityIndex(doc.modelspace(), cache=bbox_cache)
 
     # Render de tabelas para LLM/OCR: TUDO PRETO sobre fundo branco.
     # Cor não importa para extração de dados — legibilidade sim. Forçar preto
@@ -668,6 +671,7 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
         if raio_th > 0 and local_h_regiao > 0:
             region = _regiao_capada(
                 doc, region, raio_th * local_h_regiao, regiao_max_ent, bbox_cache,
+                region_index=region_index,
             )
         side_ref = max(t.width, t.height, result.cell)
         # Em desenhos pequenos o DPI chega a milhares. Uma linha mínima de
@@ -693,9 +697,11 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
         # do trem-api, medida de tempo da etapa 3).
         from dxf_render import render_regions_grouped
 
-        pngs = render_regions_grouped(doc, pedidos, max_px=MAX_OUTPUT_PX, bbox_cache=bbox_cache)
+        pngs = render_regions_grouped(doc, pedidos, max_px=MAX_OUTPUT_PX,
+                                      bbox_cache=bbox_cache, region_index=region_index)
     else:
-        pngs = [_render_um(doc, region, dpi, config, bbox_cache) for region, dpi, config in pedidos]
+        pngs = [_render_um(doc, region, dpi, config, bbox_cache, region_index)
+                for region, dpi, config in pedidos]
 
     for i, (t, (region, dpi, _), png) in enumerate(zip(result.tables, pedidos, pngs), 1):
         if png is None:

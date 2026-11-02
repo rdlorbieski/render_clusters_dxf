@@ -328,6 +328,53 @@ def find_top_clusters(
 _EXCLUDE_TYPES_DEFAULT: frozenset[str] = frozenset({"HATCH", "WIPEOUT", "LEADER"})
 
 
+class RegionEntityIndex:
+    """Reutiliza as mesmas bboxes ao consultar várias regiões de um render.
+
+    Preserva a ordem das entidades e a inclusão conservadora de entidades cuja
+    bbox é desconhecida. Só vale enquanto o documento permanecer sem mutações.
+    """
+
+    def __init__(self, msp, *, cache=None):
+        import numpy as np
+
+        self.entities = []
+        bounds = []
+        cache = cache if cache is not None else bbox.Cache()
+        for entity in msp:
+            if entity.dxftype() in _EXCLUDE_TYPES_DEFAULT:
+                continue
+            coordinates = (float('nan'),) * 4
+            try:
+                box = bbox.extents([entity], fast=True, cache=cache)
+                if box.has_data:
+                    coordinates = (box.extmin.x, box.extmin.y, box.extmax.x, box.extmax.y)
+            except Exception:
+                # Mesmo contrato do filtro anterior: falha de bbox não apaga
+                # uma entidade que ainda pode contribuir com o desenho.
+                pass
+            self.entities.append(entity)
+            bounds.append(coordinates)
+        self.bounds = np.asarray(bounds, dtype=float).reshape((-1, 4))
+
+    def _mask(self, region):
+        xmin, ymin, xmax, ymax = region
+        b = self.bounds
+        # A negação mantém a semântica anterior inclusive para bboxes com NaN.
+        return ~((b[:, 2] < xmin) | (b[:, 0] > xmax)
+                 | (b[:, 3] < ymin) | (b[:, 1] > ymax))
+
+    def select(self, region):
+        import numpy as np
+
+        return [self.entities[index] for index in np.flatnonzero(self._mask(region))]
+
+    def count(self, region):
+        import numpy as np
+
+        return int(np.count_nonzero(self._mask(region)))
+
+
 def filter_entities_by_bbox(
     msp,
     region: tuple[float, float, float, float],
@@ -729,6 +776,7 @@ def render_regions_grouped(
     max_px: int = 4000,
     bg_color: str = "#ffffff",
     bbox_cache: "bbox.Cache | None" = None,
+    region_index: RegionEntityIndex | None = None,
 ) -> list[bytes | None]:
     """Renderiza várias regiões, desenhando uma vez cada grupo de regiões que se tocam.
 
@@ -747,6 +795,8 @@ def render_regions_grouped(
     import io
 
     msp = doc.modelspace()
+    select = (region_index.select if region_index is not None
+              else lambda region: filter_entities_by_bbox(msp, region, cache=bbox_cache))
     grupos: list[list[int]] = []
     for i, (regiao, _, _) in enumerate(pedidos):
         # A figura compartilhada precisa manter a espessura de cada pedido.
@@ -762,7 +812,7 @@ def render_regions_grouped(
         regioes = [pedidos[j][0] for j in grupo]
         uniao = (min(r[0] for r in regioes), min(r[1] for r in regioes),
                  max(r[2] for r in regioes), max(r[3] for r in regioes))
-        entidades = filter_entities_by_bbox(msp, uniao, cache=bbox_cache)
+        entidades = select(uniao)
         if not entidades:
             continue
         fig = _MplFigure()
@@ -777,7 +827,7 @@ def render_regions_grouped(
             (rx0, ry0, rx1, ry1), dpi, _ = pedidos[j]
             rw, rh = rx1 - rx0, ry1 - ry0
             # Mesma regra do render individual: região sem entidade não vira imagem.
-            if rw <= 0 or rh <= 0 or not filter_entities_by_bbox(msp, pedidos[j][0], cache=bbox_cache):
+            if rw <= 0 or rh <= 0 or not select(pedidos[j][0]):
                 continue
             eff_dpi = _bounded_render_dpi(rw, rh, dpi, max_px)
             fig.set_size_inches(rw / 72.0, rh / 72.0)
@@ -808,6 +858,7 @@ def render_overview_with_rects(
     bg_color: str = "#ffffff",
     bbox_cache: "bbox.Cache | None" = None,
     exclude_types: frozenset[str] | None = None,
+    region_index: RegionEntityIndex | None = None,
     verbose: bool = False,
 ) -> bool:
     """Renderiza uma visão geral do desenho com retângulos sobrepostos.
@@ -846,9 +897,14 @@ def render_overview_with_rects(
     if rw <= 0 or rh <= 0:
         return False
 
-    entidades = filter_entities_by_bbox(doc.modelspace(), region,
-                                        cache=bbox_cache,
-                                        exclude_types=exclude_types)
+    if region_index is not None:
+        if exclude_types not in (None, _EXCLUDE_TYPES_DEFAULT):
+            raise ValueError("O índice do render usa os tipos excluídos padrão.")
+        entidades = region_index.select(region)
+    else:
+        entidades = filter_entities_by_bbox(doc.modelspace(), region,
+                                            cache=bbox_cache,
+                                            exclude_types=exclude_types)
     if not entidades:
         return False
 
