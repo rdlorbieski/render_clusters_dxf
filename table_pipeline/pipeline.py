@@ -17,6 +17,7 @@ no app de api.py.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -389,9 +390,27 @@ def _avaliar_qualidade(doc, msp) -> tuple[str, str]:
                 sheet_text_count = sum(
                     sheet_for_point(p.x, p.y, sheets) is not None for p in positions
                 )
-    return _detect_quality(
+    quality, reason = _detect_quality(
         info, positions, height_spread=spread, sheet_text_count=sheet_text_count
     )
+    # A dimensão em unidades CAD não comprova ilegibilidade. Este ensaio permite
+    # tentar a detecção; ausência de recortes continua sendo resposta informativa.
+    # Não afirma cobertura da planta e não modifica os critérios normativos.
+    if (quality == "baixa"
+            and os.getenv("VISAO_DIMENSAO_PEQUENA_POR_RECORTES", "0") == "1"
+            and info.extents and len(positions) >= 20):
+        dimensions = [info.extents[2] - info.extents[0],
+                      info.extents[3] - info.extents[1]]
+        if all(math.isfinite(value) and value > 0 for value in dimensions):
+            shorter, longer = sorted(dimensions)
+            if shorter < 500 and longer / shorter <= 30:
+                return "media", (
+                    f"Menor dimensão de {shorter:.0f} unidades CAD e "
+                    f"{len(positions)} textos identificados. A leitura tenta "
+                    "localizar e renderizar recortes; isso não comprova cobertura "
+                    "da planta. Elementos não localizados exigem conferência."
+                )
+    return quality, reason
 
 
 # ─────────────────────────────────────────────────────────────────────────────

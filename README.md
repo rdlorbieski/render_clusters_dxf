@@ -190,6 +190,12 @@ O `run_pipeline` executa, em ordem:
 A qualidade sempre volta na resposta (JSON ou header `X-Qualidade-DWG`).
 O experimento da dimensão pequena fica desligado por padrão e não transforma
 evidência incompleta em aprovação de regra da IT-03.
+`VISAO_DIMENSAO_PEQUENA_POR_RECORTES=1` permite tentar a extração quando a menor
+dimensão está abaixo de 500 unidades CAD, há pelo menos 20 textos e a proporção
+não supera 30. A opção não exige moldura reconhecida e fica desligada por padrão.
+Se nenhuma região puder ser detectada ou renderizada, a resposta continua
+informativa. Não comprova cobertura do arquivo nem autoriza reprovar elementos
+ausentes dos recortes. Deve ser validada com o fluxo por sistema da API.
 `VISAO_RENDER_ESPESSURA_POR_PIXEL=1` normaliza a espessura das linhas para
 renders acima de 200 DPI. Também fica desligado por padrão; o experimento
 compara os mesmos recortes antes de ativar as duas opções.
