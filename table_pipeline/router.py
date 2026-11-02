@@ -415,6 +415,7 @@ class RenderFinalRequest(BaseModel):
     resultados: dict[str, list[TabelaRegraIn]]
     include_recalque_context: bool = False
     include_reservoir_section_context: bool = False
+    include_recalque_view_context: bool = False
 
 
 def _tabela_in_to_table(t: TabelaRegraIn) -> Table:
@@ -558,7 +559,7 @@ async def render_final_endpoint(body: RenderFinalRequest):
     }
 
     context_kwargs = {}
-    if body.include_reservoir_section_context and body.resultados.get("HIDRANTES_MANGOTINHOS"):
+    if (body.include_reservoir_section_context or body.include_recalque_view_context) and body.resultados.get("HIDRANTES_MANGOTINHOS"):
         from .proveniencia_textos import TextEvidenceIndex
 
         context_kwargs["text_index"] = TextEvidenceIndex.build(
@@ -603,6 +604,17 @@ async def render_final_endpoint(body: RenderFinalRequest):
         else:
             section_report = {"version": 1, "status": "NO_EXISTING_GROUP", "attempts": []}
 
+    reference_report = None
+    if body.include_recalque_view_context:
+        from .referencias_recalque import annotate_recalque_views
+
+        if context_kwargs:
+            names = {name for key, names in manifest_por_regra.items()
+                     if key == "HIDRANTES_MANGOTINHOS" or key.startswith("HID_") for name in names}
+            reference_report = annotate_recalque_views(doc, rendered, names, context_kwargs["text_index"])
+        else:
+            reference_report = {"version": 1, "status": "NO_EXISTING_GROUP", "eligible_files": []}
+
     cleanup_job(body.job_id)
 
     info_por_nome = {
@@ -636,6 +648,8 @@ async def render_final_endpoint(body: RenderFinalRequest):
             manifest["recalque_context"] = context_report
         if section_report is not None:
             manifest["reservoir_section_context"] = section_report
+        if reference_report is not None:
+            manifest["recalque_view_context"] = reference_report
         zf.writestr(
             "manifest.json",
             json.dumps(manifest, ensure_ascii=False, indent=2),

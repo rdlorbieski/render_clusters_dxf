@@ -296,3 +296,16 @@ não define propriedade de vista, conformidade ou cobertura integral.
 Os limites ficam em `VISAO_CORTE_RESERVATORIO_*`, conforme `.env.example`.
 A API controla a solicitação por uma flag desligada e decide separadamente
 se precisa revisar HID_04. Nenhuma mudança em outros sistemas é solicitada.
+
+## Referência CAD de recalque, experimental
+
+`include_recalque_view_context=false` é uma opção aditiva do render-final.
+Quando solicitada para hidrantes existentes, acrescenta ao manifest o relatório
+`recalque_view_context.version=1`. Nas fontes elegíveis, a proveniência recebe
+referências INSERT com nome explícito de recalque, seus handles e caixas WCS,
+títulos integrais visíveis e hash do PNG. Não muda pixels nem identifica
+automaticamente todos os símbolos ou os limites das vistas. Layouts, blocos
+anônimos, detalhes/legendas nomeados e fontes incompletas não geram essa pista.
+
+Os limites `VISAO_RECALQUE_REFERENCIAS_*` são explícitos. A API usa as pistas
+somente numa revisão opcional de HID_03, separada do julgamento original.
