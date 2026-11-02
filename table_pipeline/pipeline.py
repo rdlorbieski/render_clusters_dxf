@@ -625,6 +625,10 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
     if not result.tables:
         return []
 
+    from .render_annotations import expand_zero_dogleg_mleaders
+
+    expand_zero_dogleg_mleaders(doc)
+
     # Cache de bounding boxes COMPARTILHADO entre as N tabelas. Sem ele, cada
     # render refiltra as entidades recalculando a bbox do documento inteiro do
     # zero — em pranchas grandes (centenas de milhares de entidades) isso domina
