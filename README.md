@@ -279,3 +279,20 @@ Python ≥ 3.10.
 ## Licença
 
 Uso interno.
+## Contexto experimental do corte do reservatório
+
+O `POST /tables/render-final` aceita `include_reservoir_section_context=false`
+por padrão. Quando solicitado para um grupo de hidrantes existente, compartilha
+o índice textual e busca títulos explícitos de corte próximos de um recorte
+de reservatório com volume, sem título já visível. A região original é
+preservada e a ampliação tem limites de distância, área e entidades.
+
+O ZIP mantém os PNGs originais e inclui no máximo um complemento exclusivo
+de hidrantes. O manifest retorna `reservoir_section_context.version=1`, os
+limites e as tentativas, mesmo sem recuperação. A proveniência do complemento
+liga o arquivo original, seu hash e a janela final ao novo PNG. Título próximo
+não define propriedade de vista, conformidade ou cobertura integral.
+
+Os limites ficam em `VISAO_CORTE_RESERVATORIO_*`, conforme `.env.example`.
+A API controla a solicitação por uma flag desligada e decide separadamente
+se precisa revisar HID_04. Nenhuma mudança em outros sistemas é solicitada.

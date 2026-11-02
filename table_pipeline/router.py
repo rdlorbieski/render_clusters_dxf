@@ -414,6 +414,7 @@ class RenderFinalRequest(BaseModel):
     job_id: str
     resultados: dict[str, list[TabelaRegraIn]]
     include_recalque_context: bool = False
+    include_reservoir_section_context: bool = False
 
 
 def _tabela_in_to_table(t: TabelaRegraIn) -> Table:
@@ -556,6 +557,15 @@ async def render_final_endpoint(body: RenderFinalRequest):
         for regra, tabelas in body.resultados.items()
     }
 
+    context_kwargs = {}
+    if body.include_reservoir_section_context and body.resultados.get("HIDRANTES_MANGOTINHOS"):
+        from .proveniencia_textos import TextEvidenceIndex
+
+        context_kwargs["text_index"] = TextEvidenceIndex.build(
+            doc, max_depth=int(os.getenv("VISAO_PROVENIENCIA_MAX_NIVEL_BLOCO", "6")),
+            max_texts=int(os.getenv("VISAO_PROVENIENCIA_MAX_TEXTOS_DOC", "100000")),
+            max_instances=int(os.getenv("VISAO_PROVENIENCIA_MAX_INSTANCIAS", "100000")),
+        )
     rendered, manifest_por_regra = aggregate_and_render(
         doc,
         resultados_por_regra,
@@ -563,6 +573,7 @@ async def render_final_endpoint(body: RenderFinalRequest):
         motivo=parsed.motivo,
         text_height=parsed.text_height,
         cell=parsed.cell,
+        **context_kwargs,
     )
 
     context_report = None
@@ -576,6 +587,21 @@ async def render_final_endpoint(body: RenderFinalRequest):
             manifest_por_regra.setdefault(group, []).extend(r["name"] for r in extra)
         else:
             context_report = {"version": 1, "status": "NO_EXISTING_GROUP", "attempts": []}
+
+    section_report = None
+    if body.include_reservoir_section_context:
+        from .contexto_reservatorio import render_reservoir_sections
+
+        group = "HIDRANTES_MANGOTINHOS"
+        if group in manifest_por_regra and context_kwargs:
+            extra, section_report = render_reservoir_sections(
+                doc, rendered, set(manifest_por_regra[group]) | set(manifest_por_regra.get("HID_04", [])),
+                context_kwargs["text_index"],
+            )
+            rendered.extend(extra)
+            manifest_por_regra[group].extend(r["name"] for r in extra)
+        else:
+            section_report = {"version": 1, "status": "NO_EXISTING_GROUP", "attempts": []}
 
     cleanup_job(body.job_id)
 
@@ -608,6 +634,8 @@ async def render_final_endpoint(body: RenderFinalRequest):
         }
         if context_report is not None:
             manifest["recalque_context"] = context_report
+        if section_report is not None:
+            manifest["reservoir_section_context"] = section_report
         zf.writestr(
             "manifest.json",
             json.dumps(manifest, ensure_ascii=False, indent=2),
