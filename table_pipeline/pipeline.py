@@ -17,6 +17,7 @@ no app de api.py.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -389,9 +390,27 @@ def _avaliar_qualidade(doc, msp) -> tuple[str, str]:
                 sheet_text_count = sum(
                     sheet_for_point(p.x, p.y, sheets) is not None for p in positions
                 )
-    return _detect_quality(
+    quality, reason = _detect_quality(
         info, positions, height_spread=spread, sheet_text_count=sheet_text_count
     )
+    # A dimensão em unidades CAD não comprova ilegibilidade. Este ensaio permite
+    # tentar a detecção; ausência de recortes continua sendo resposta informativa.
+    # Não afirma cobertura da planta e não modifica os critérios normativos.
+    if (quality == "baixa"
+            and os.getenv("VISAO_DIMENSAO_PEQUENA_POR_RECORTES", "0") == "1"
+            and info.extents and len(positions) >= 20):
+        dimensions = [info.extents[2] - info.extents[0],
+                      info.extents[3] - info.extents[1]]
+        if all(math.isfinite(value) and value > 0 for value in dimensions):
+            shorter, longer = sorted(dimensions)
+            if shorter < 500 and longer / shorter <= 30:
+                return "media", (
+                    f"Menor dimensão de {shorter:.0f} unidades CAD e "
+                    f"{len(positions)} textos identificados. A leitura tenta "
+                    "localizar e renderizar recortes; isso não comprova cobertura "
+                    "da planta. Elementos não localizados exigem conferência."
+                )
+    return quality, reason
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -524,7 +543,7 @@ def legible_dpi(text_height: float) -> int:
     return max(int(TARGET_TEXT_PX * 72 / text_height), MIN_DPI)
 
 
-def _regiao_capada(doc, bbox, raio, max_ent, cache):
+def _regiao_capada(doc, bbox, raio, max_ent, cache, region_index=None):
     """Expande `bbox` em `raio` unidades por lado, encolhendo até caber no teto.
 
     Cresce simétrico e para quando o nº de entidades da região passa de
@@ -540,7 +559,8 @@ def _regiao_capada(doc, bbox, raio, max_ent, cache):
     from dxf_render import filter_entities_by_bbox
 
     def n_ent(b):
-        return len(list(filter_entities_by_bbox(doc.modelspace(), b, cache=cache)))
+        return (region_index.count(b) if region_index is not None
+                else len(filter_entities_by_bbox(doc.modelspace(), b, cache=cache)))
 
     alvo = (bbox[0] - raio, bbox[1] - raio, bbox[2] + raio, bbox[3] + raio)
     cabe = lambda b: n_ent(b) <= max_ent
@@ -557,7 +577,7 @@ def _regiao_capada(doc, bbox, raio, max_ent, cache):
     return tuple(bbox[i] + lo * (alvo[i] - bbox[i]) for i in range(4))
 
 
-def _render_um(doc, region, dpi, config, bbox_cache) -> bytes | None:
+def _render_um(doc, region, dpi, config, bbox_cache, region_index=None) -> bytes | None:
     """Uma região, pelo caminho de sempre (arquivo temporário)."""
     import os
     import tempfile
@@ -574,6 +594,7 @@ def _render_um(doc, region, dpi, config, bbox_cache) -> bytes | None:
             max_px=MAX_OUTPUT_PX,
             config=config,
             bbox_cache=bbox_cache,
+            region_index=region_index,
             verbose=False,
         )
         if not ok:
@@ -588,7 +609,7 @@ def _render_um(doc, region, dpi, config, bbox_cache) -> bytes | None:
             pass
 
 
-def render_tables(doc, result: PipelineResult) -> list[dict]:
+def render_tables(doc, result: PipelineResult, *, text_index=None) -> list[dict]:
     """Renderiza cada tabela do resultado em alta resolução.
 
     Lógica única usada tanto pelo endpoint /tables/extract quanto pelo script
@@ -600,11 +621,15 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
     """
     import os
     from ezdxf import bbox
-    from dxf_render import build_config, suggest_lineweight
+    from dxf_render import RegionEntityIndex, build_config, suggest_lineweight
     from ezdxf.addons.drawing.config import ColorPolicy
 
     if not result.tables:
         return []
+
+    from .render_annotations import expand_zero_dogleg_mleaders
+
+    expand_zero_dogleg_mleaders(doc)
 
     # Cache de bounding boxes COMPARTILHADO entre as N tabelas. Sem ele, cada
     # render refiltra as entidades recalculando a bbox do documento inteiro do
@@ -612,6 +637,7 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
     # o tempo e estoura o timeout do cliente. Reutilizar o cache paga o custo do
     # índice uma única vez. Medido em prancha de 187k entidades: 117s → 46s.
     bbox_cache = bbox.Cache()
+    region_index = RegionEntityIndex(doc.modelspace(), cache=bbox_cache)
 
     # Render de tabelas para LLM/OCR: TUDO PRETO sobre fundo branco.
     # Cor não importa para extração de dados — legibilidade sim. Forçar preto
@@ -623,6 +649,19 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
     pad = result.cell * 1.5  # folga p/ a linha externa aparecer inteira
 
     out: list[dict] = []
+    if text_index is not None or os.getenv("VISAO_TEXTO_PROVENIENCIA", "0") == "1":
+        from .proveniencia_textos import TextEvidenceIndex
+
+        max_region_texts = int(os.getenv("VISAO_PROVENIENCIA_MAX_TEXTOS", "1500"))
+        if max_region_texts < 1:
+            raise ValueError("Limite de textos por imagem deve ser positivo")
+        if text_index is None:
+            text_index = TextEvidenceIndex.build(
+                doc,
+                max_depth=int(os.getenv("VISAO_PROVENIENCIA_MAX_NIVEL_BLOCO", "6")),
+                max_texts=int(os.getenv("VISAO_PROVENIENCIA_MAX_TEXTOS_DOC", "100000")),
+                max_instances=int(os.getenv("VISAO_PROVENIENCIA_MAX_INSTANCIAS", "100000")),
+            )
     # Recorte de REGIÃO (opt-in por VISAO_REGIAO_RAIO_TH > 0). O recorte padrão é o
     # bbox justo do componente (a tabela de texto), e o detalhe que a norma pede,
     # um desenho colado ao lado, cai fora. Expandir o recorte para uma região em
@@ -645,6 +684,7 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
         if raio_th > 0 and local_h_regiao > 0:
             region = _regiao_capada(
                 doc, region, raio_th * local_h_regiao, regiao_max_ent, bbox_cache,
+                region_index=region_index,
             )
         side_ref = max(t.width, t.height, result.cell)
         # Em desenhos pequenos o DPI chega a milhares. Uma linha mínima de
@@ -670,9 +710,11 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
         # do trem-api, medida de tempo da etapa 3).
         from dxf_render import render_regions_grouped
 
-        pngs = render_regions_grouped(doc, pedidos, max_px=MAX_OUTPUT_PX, bbox_cache=bbox_cache)
+        pngs = render_regions_grouped(doc, pedidos, max_px=MAX_OUTPUT_PX,
+                                      bbox_cache=bbox_cache, region_index=region_index)
     else:
-        pngs = [_render_um(doc, region, dpi, config, bbox_cache) for region, dpi, config in pedidos]
+        pngs = [_render_um(doc, region, dpi, config, bbox_cache, region_index)
+                for region, dpi, config in pedidos]
 
     for i, (t, (region, dpi, _), png) in enumerate(zip(result.tables, pedidos, pngs), 1):
         if png is None:
@@ -692,4 +734,11 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
                 "keywords": t.keywords,
             }
         )
+        if text_index is not None:
+            from .proveniencia_textos import render_provenance
+
+            out[-1]["provenance"] = render_provenance(
+                text_index, region, png, t.bbox,
+                max_texts=max_region_texts,
+            )
     return out

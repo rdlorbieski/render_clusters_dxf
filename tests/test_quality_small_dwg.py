@@ -49,3 +49,39 @@ class SmallDWGQualityTest(unittest.TestCase):
         with patch.dict("os.environ", {"VISAO_FOLHA_DIMENSAO_PEQUENA": "1"}):
             with self.assertRaises(LowQualityDXFError):
                 parse_dwg(doc)
+
+
+class SmallDWGCropTrialTest(unittest.TestCase):
+    def test_ensaio_sem_moldura_preserva_falta_de_cobertura(self):
+        doc = _small_dwg(with_frame=False, texts_in_frame=30)
+        with patch.dict("os.environ", {"VISAO_DIMENSAO_PEQUENA_POR_RECORTES": "1"}):
+            parsed = parse_dwg(doc)
+        self.assertEqual(parsed.qualidade, "media")
+        self.assertEqual(parsed.sheets, [])
+        self.assertTrue(all(text.sheet_id is None for text in parsed.text_boxes))
+        self.assertIn("não comprova cobertura", parsed.motivo)
+
+    def test_ensaio_nao_libera_arquivo_com_poucos_textos(self):
+        doc = ezdxf.new()
+        for index in range(19):
+            doc.modelspace().add_text("DETALHE", height=1, dxfattribs={"insert": (index, index)})
+        with patch.dict("os.environ", {"VISAO_DIMENSAO_PEQUENA_POR_RECORTES": "1"}):
+            with self.assertRaises(LowQualityDXFError):
+                parse_dwg(doc)
+
+    def test_ensaio_nao_libera_proporcao_extrema(self):
+        doc = ezdxf.new()
+        for index in range(30):
+            doc.modelspace().add_text("DETALHE", height=1, dxfattribs={"insert": (index*100, 0)})
+        with patch.dict("os.environ", {"VISAO_DIMENSAO_PEQUENA_POR_RECORTES": "1"}):
+            with self.assertRaises(LowQualityDXFError):
+                parse_dwg(doc)
+
+    def test_ensaio_sem_termo_pscip_nao_inventa_recorte(self):
+        from table_pipeline.pipeline import run_pipeline
+        doc = ezdxf.new()
+        for index in range(30):
+            doc.modelspace().add_text("xyz", height=1, dxfattribs={"insert": (index%5*10, index//5*10)})
+        with patch.dict("os.environ", {"VISAO_DIMENSAO_PEQUENA_POR_RECORTES": "1"}):
+            result = run_pipeline(doc)
+        self.assertEqual(result.tables, [])
