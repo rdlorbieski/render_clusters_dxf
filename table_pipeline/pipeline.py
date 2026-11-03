@@ -609,7 +609,7 @@ def _render_um(doc, region, dpi, config, bbox_cache, region_index=None) -> bytes
             pass
 
 
-def render_tables(doc, result: PipelineResult) -> list[dict]:
+def render_tables(doc, result: PipelineResult, *, text_index=None) -> list[dict]:
     """Renderiza cada tabela do resultado em alta resolução.
 
     Lógica única usada tanto pelo endpoint /tables/extract quanto pelo script
@@ -649,6 +649,19 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
     pad = result.cell * 1.5  # folga p/ a linha externa aparecer inteira
 
     out: list[dict] = []
+    if text_index is not None or os.getenv("VISAO_TEXTO_PROVENIENCIA", "0") == "1":
+        from .proveniencia_textos import TextEvidenceIndex
+
+        max_region_texts = int(os.getenv("VISAO_PROVENIENCIA_MAX_TEXTOS", "1500"))
+        if max_region_texts < 1:
+            raise ValueError("Limite de textos por imagem deve ser positivo")
+        if text_index is None:
+            text_index = TextEvidenceIndex.build(
+                doc,
+                max_depth=int(os.getenv("VISAO_PROVENIENCIA_MAX_NIVEL_BLOCO", "6")),
+                max_texts=int(os.getenv("VISAO_PROVENIENCIA_MAX_TEXTOS_DOC", "100000")),
+                max_instances=int(os.getenv("VISAO_PROVENIENCIA_MAX_INSTANCIAS", "100000")),
+            )
     # Recorte de REGIÃO (opt-in por VISAO_REGIAO_RAIO_TH > 0). O recorte padrão é o
     # bbox justo do componente (a tabela de texto), e o detalhe que a norma pede,
     # um desenho colado ao lado, cai fora. Expandir o recorte para uma região em
@@ -721,4 +734,11 @@ def render_tables(doc, result: PipelineResult) -> list[dict]:
                 "keywords": t.keywords,
             }
         )
+        if text_index is not None:
+            from .proveniencia_textos import render_provenance
+
+            out[-1]["provenance"] = render_provenance(
+                text_index, region, png, t.bbox,
+                max_texts=max_region_texts,
+            )
     return out

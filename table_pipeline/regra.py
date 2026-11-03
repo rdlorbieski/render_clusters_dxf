@@ -102,6 +102,7 @@ def aggregate_and_render(
     motivo: str,
     text_height: float,
     cell: float,
+    text_index=None,
 ) -> tuple[list[dict], dict[str, list[str]]]:
     """Etapa 3 — renderiza cada bbox distinto uma vez só, mesmo que
     apareça em mais de uma regra.
@@ -141,7 +142,8 @@ def aggregate_and_render(
         cell=cell,
         gap_cells=0,  # render_tables não lê gap_cells
     )
-    rendered = render_tables(doc, fake_result)
+    rendered = (render_tables(doc, fake_result, text_index=text_index)
+                if text_index is not None else render_tables(doc, fake_result))
 
     bbox_para_nome = {r["bbox"]: r["name"] for r in rendered}
     manifest_por_regra = {

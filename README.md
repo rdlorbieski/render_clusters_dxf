@@ -237,6 +237,30 @@ A pasta `docs/` traz diagramas do fluxo (HTML). Alguns scripts CLI de apoio (`ex
 
 ## Limitações conhecidas
 
+### Origem dos textos no render
+
+Com `VISAO_TEXTO_PROVENIENCIA=1`, o render comum acrescenta `provenance` às
+entradas dos manifests de `/tables/extract` e `/tables/render-final`. O padrão é
+desligado. A opção enriquece metadados e preserva os pixels do PNG.
+
+O objeto contém `image_sha256`, `component_bbox_dxf`, `rendered_bbox_dxf` e os
+textos vetoriais que intersectam a janela final. Cada texto traz tipo de entidade,
+camada, caminho dos identificadores de origem, posição e limites em WCS. O caminho
+distingue instâncias diferentes do mesmo bloco. `clip_state=PARTIAL` indica que
+parte do texto pode ter ficado fora da imagem.
+
+Os limites de textos por imagem/documento, profundidade e instâncias de blocos
+estão em `.env.example`. Truncamentos e falhas de transformação ficam explícitos.
+`coverage=UNKNOWN` e `visual_legibility=NOT_VERIFIED` preservam a distinção entre
+texto extraído, texto legível na imagem e conformidade da planta. Esses dados
+servem para conferir a origem de uma afirmação, sem provar ausência no DWG inteiro.
+
+Este recurso enriquece `render_tables`. Os complementos `RECALQUE_TEXT` mantêm
+seu esquema próprio de proveniência. Consumidores devem identificar o esquema
+pelo campo `kind` antes de ler seus campos.
+
+### Outras limitações
+
 - **Arquivos grandes são lentos.** Pranchas com centenas de milhares de entidades (DWG de dezenas de MB) podem levar **>2 min** de ponta a ponta. Se você chama a API por HTTP, use um **read timeout generoso (≥ 180–300 s)** no cliente.
 - **Mistura de escalas** (projeto + levantamento topográfico no mesmo arquivo) é detectada e rebaixa a qualidade para `media` — os resultados merecem conferência.
 - **DWG exige o ODA File Converter** instalado; sem ele, entradas `.dwg` retornam `422`.
@@ -261,3 +285,33 @@ Python ≥ 3.10.
 ## Licença
 
 Uso interno.
+## Contexto experimental do corte do reservatório
+
+O `POST /tables/render-final` aceita `include_reservoir_section_context=false`
+por padrão. Quando solicitado para um grupo de hidrantes existente, compartilha
+o índice textual e busca títulos explícitos de corte próximos de um recorte
+de reservatório com volume, sem título já visível. A região original é
+preservada e a ampliação tem limites de distância, área e entidades.
+
+O ZIP mantém os PNGs originais e inclui no máximo um complemento exclusivo
+de hidrantes. O manifest retorna `reservoir_section_context.version=1`, os
+limites e as tentativas, mesmo sem recuperação. A proveniência do complemento
+liga o arquivo original, seu hash e a janela final ao novo PNG. Título próximo
+não define propriedade de vista, conformidade ou cobertura integral.
+
+Os limites ficam em `VISAO_CORTE_RESERVATORIO_*`, conforme `.env.example`.
+A API controla a solicitação por uma flag desligada e decide separadamente
+se precisa revisar HID_04. Nenhuma mudança em outros sistemas é solicitada.
+
+## Referência CAD de recalque, experimental
+
+`include_recalque_view_context=false` é uma opção aditiva do render-final.
+Quando solicitada para hidrantes existentes, acrescenta ao manifest o relatório
+`recalque_view_context.version=1`. Nas fontes elegíveis, a proveniência recebe
+referências INSERT com nome explícito de recalque, seus handles e caixas WCS,
+títulos integrais visíveis e hash do PNG. Não muda pixels nem identifica
+automaticamente todos os símbolos ou os limites das vistas. Layouts, blocos
+anônimos, detalhes/legendas nomeados e fontes incompletas não geram essa pista.
+
+Os limites `VISAO_RECALQUE_REFERENCIAS_*` são explícitos. A API usa as pistas
+somente numa revisão opcional de HID_03, separada do julgamento original.
