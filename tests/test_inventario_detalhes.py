@@ -60,6 +60,12 @@ class DetailInventoryTest(unittest.TestCase):
         self.assertEqual(self.index([box('OS CORRIMÃOS DEVEM POSSUIR DETALHE COMPLETO'),
                                     box('DETALHE).'),box('CORRIMÃO',y=-2)])['candidates'],[])
 
+    def test_plural_sem_codigo_nao_inventa_identificador_s(self):
+        self.assertEqual(self.index([box('DETALHES')])['candidates'], [])
+        candidate = self.index([box('DETALHES DO CORRIMÃO')])['candidates'][0]
+        self.assertIsNone(candidate['code'])
+        self.assertEqual(candidate['target_rules'], ['SE_03'])
+
     def test_limite_deduplica_e_informa_truncamento(self):
         a=box('DETALHE DO DEGRAU')
         self.assertEqual(len(self.index([a,a])['candidates']),1)

@@ -10,7 +10,7 @@ from collections import defaultdict
 _RULES = {"SE_02": re.compile(r"\bDEGRAUS?\b"),
           "SE_03": re.compile(r"\bCORRIMAOS?\b"),
           "SE_04": re.compile(r"\bGUARDA[ -]*CORPOS?\b")}
-_CODE = re.compile(r"\bDETALHE\s*[\"']?([A-Z]?\d{1,3}|[A-Z])(?:[\"']|\b)")
+_CODE = re.compile(r"\bDETALHE\b\s*[\"']?([A-Z]?\d{1,3}|[A-Z])(?:[\"']|\b)")
 _REFERENCE = re.compile(r"\b(?:VER|VIDE|CONFORME)\s+(?:O\s+)?DETALHE\b")
 
 
