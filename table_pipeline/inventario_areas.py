@@ -6,6 +6,8 @@ entre vistas continuam desconhecidos, portanto nenhuma relação decide conformi
 
 from __future__ import annotations
 
+import os
+
 import re
 import unicodedata
 import math
@@ -366,4 +368,10 @@ def build_inventory(doc, parsed: ParsedDWG, max_candidates: int = 3000) -> dict:
         "layout_direct": len(layout_boxes),
         "layout_blocks": len(layout_block_boxes),
     }
+    if os.getenv("VISAO_INVENTARIO_DETALHES", "0") == "1":
+        from .inventario_detalhes import detail_inventory
+
+        result["detail_inventory"] = detail_inventory(
+            boxes, normalize_cad_text, max_candidates=max_candidates,
+        )
     return result
