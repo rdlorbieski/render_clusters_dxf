@@ -454,16 +454,21 @@ async def parse_endpoint(
     tmp_path = _load_dxf_to_tmp(file)
     job_id = uuid.uuid4().hex
     dxf_path = dxf_path_for_job(job_id)
-    os.rename(tmp_path, dxf_path)
 
     try:
+        os.rename(tmp_path, dxf_path)
         doc, _ = recover.readfile(dxf_path)
         parsed = parse_dwg(doc, cell_factor=cell_factor, gap_factor=gap_factor)
+        save_parsed_dwg(parsed, job_id)
     except LowQualityDXFError as e:
-        _cleanup(dxf_path)  # não vai ter render-final pra essa job, limpa já
+        _cleanup(tmp_path)
+        cleanup_job(job_id)
         return _resposta_informativa("qualidade_baixa", e.qualidade, e.motivo)
+    except Exception:
+        _cleanup(tmp_path)
+        cleanup_job(job_id)
+        raise
 
-    save_parsed_dwg(parsed, job_id)
     if _REUSA_DOC:
         _doc_em_memoria.clear()
         _doc_em_memoria[job_id] = doc
