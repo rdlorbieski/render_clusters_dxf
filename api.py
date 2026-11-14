@@ -58,6 +58,11 @@ def _load_dxf_to_tmp(file: UploadFile) -> str:
         tmp.write(file.file.read())
         tmp.flush()
         tmp_path = tmp.name
+    except Exception:
+        # No Windows, o arquivo precisa estar fechado antes da remoção.
+        tmp.close()
+        _cleanup(tmp.name)
+        raise
     finally:
         tmp.close()
 
