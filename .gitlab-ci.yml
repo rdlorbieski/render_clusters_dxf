@@ -13,7 +13,7 @@ test-visao:
     PIP_DISABLE_PIP_VERSION_CHECK: "1"
   before_script:
     - apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core
-    - python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
+    - "python -m pip install --require-hashes --only-binary=:all: -r requirements.lock"
     - python -m pip check
     - python -m pip install --dry-run --no-deps --no-index -r requirements.txt
   script:
