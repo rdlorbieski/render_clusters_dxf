@@ -4,7 +4,7 @@
 # Inclui o ODA File Converter (DWG → DXF), que é um app Qt6 e exige um runtime
 # X11/XCB completo + display virtual (xvfb) mesmo rodando headless.
 # ─────────────────────────────────────────────────────────────────────────────
-FROM python:3.12-slim AS base
+FROM python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df AS base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -53,9 +53,9 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# Camada de dependências (cacheada enquanto requirements.txt não muda)
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+# O lock mantém as versões e verifica os artefatos instalados no build.
+COPY requirements.lock ./
+RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.lock
 
 # Código da aplicação
 COPY api.py dxf_render.py converter.py ./
