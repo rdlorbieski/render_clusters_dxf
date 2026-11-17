@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Iterable, NamedTuple
 
 import matplotlib.pyplot as plt
+from matplotlib.axes import Axes as _MplAxes
 from matplotlib.figure import Figure as _MplFigure
 
 import ezdxf
@@ -61,6 +62,18 @@ _FILL_ENTITY_TYPES: frozenset[str] = frozenset({"HATCH", "MPOLYGON", "WIPEOUT", 
 def _no_fill_filter(entity) -> bool:
     """Retorna False para entidades de preenchimento — pula na renderização."""
     return entity.dxftype() not in _FILL_ENTITY_TYPES
+
+
+class _FixedViewportAxes(_MplAxes):
+    """Evita recalcular limites quando o recorte define a janela explicitamente."""
+
+    def _update_patch_limits(self, patch):
+        # Os extremos das curvas são caros e não determinam a janela deste render.
+        pass
+
+    def _update_line_limits(self, line):
+        # A janela vem de set_xlim/set_ylim, inclusive para linhas fora do recorte.
+        pass
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -816,7 +829,7 @@ def render_regions_grouped(
         if not entidades:
             continue
         fig = _MplFigure()
-        ax = fig.add_subplot(1, 1, 1)
+        ax = fig.add_subplot(1, 1, 1, axes_class=_FixedViewportAxes)
         Frontend(RenderContext(doc), MatplotlibBackend(ax), config=pedidos[grupo[0]][2]).draw_entities(
             entidades, filter_func=_no_fill_filter)
         ax.set_aspect("equal", adjustable="box")
