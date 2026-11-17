@@ -68,5 +68,5 @@ USER app
 
 EXPOSE 8000
 
-# uvicorn com 2 workers (ajustável via UVICORN_WORKERS no compose)
-CMD ["sh", "-c", "uvicorn api:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-2}"]
+# Um worker conserva o documento entre parse, inventário e render.
+CMD ["sh", "-c", "exec uvicorn api:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1}"]

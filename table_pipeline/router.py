@@ -16,12 +16,15 @@ import os
 import tempfile
 import uuid
 import zipfile
+from functools import wraps
+from threading import Lock
 from typing import Annotated
 
 from fastapi import APIRouter, File, Query, UploadFile, HTTPException
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from ezdxf import recover
+from starlette.concurrency import run_in_threadpool
 
 from .pipeline import run_pipeline, render_tables, PipelineResult, Table
 from .parsed_dwg import (
@@ -41,6 +44,18 @@ from .exceptions import (
 )
 
 router = APIRouter(tags=["tables"])
+_cpu_stage_lock = Lock()
+
+
+def _serial_cpu_stage(function):
+    """Libera o loop HTTP sem executar duas etapas pesadas no mesmo processo."""
+    @wraps(function)
+    async def invoke(*args, **kwargs):
+        def execute():
+            with _cpu_stage_lock:
+                return function(*args, **kwargs)
+        return await run_in_threadpool(execute)
+    return invoke
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -91,7 +106,8 @@ def _tabela_para_json(index: int, t) -> dict:
     "/tables/extract",
     summary="Detecta tabelas com keywords PSCIP e exporta em alta resolução (ZIP)",
 )
-async def extract_tables_endpoint(
+@_serial_cpu_stage
+def extract_tables_endpoint(
     file: Annotated[UploadFile, File(description="Arquivo DXF ou DWG")],
     n: Annotated[int, Query(ge=1, le=20, description="Máx. de tabelas")] = 5,
     cell_factor: Annotated[
@@ -216,7 +232,8 @@ def _empacotar_zip(result: PipelineResult, rendered: list[dict]) -> Response:
     "/tables/info",
     summary="Detecta tabelas PSCIP e retorna JSON com qualidade, parâmetros e lista de tabelas",
 )
-async def info_tables_endpoint(
+@_serial_cpu_stage
+def info_tables_endpoint(
     file: Annotated[UploadFile, File(description="Arquivo DXF ou DWG")],
     n: Annotated[int, Query(ge=1, le=20, description="Máx. de tabelas")] = 5,
     cell_factor: Annotated[float, Query(gt=0)] = 1.0,
@@ -284,7 +301,8 @@ async def info_tables_endpoint(
     "/tables/plot",
     summary="Plota os retângulos das tabelas sobre o desenho (debug visual)",
 )
-async def plot_tables_endpoint(
+@_serial_cpu_stage
+def plot_tables_endpoint(
     file: Annotated[UploadFile, File(description="Arquivo DXF ou DWG")],
     n: Annotated[int, Query(ge=1, le=20)] = 5,
     full: Annotated[bool, Query(description="True = prancha inteira")] = False,
@@ -434,7 +452,8 @@ def _tabela_in_to_table(t: TabelaRegraIn) -> Table:
     "/tables/parse",
     summary="Etapa 1 — parse do DWG, independente de regra (qualidade, escala, texto, geometria)",
 )
-async def parse_endpoint(
+@_serial_cpu_stage
+def parse_endpoint(
     file: Annotated[UploadFile, File(description="Arquivo DXF ou DWG")],
     cell_factor: Annotated[float, Query(gt=0)] = 1.0,
     gap_factor: Annotated[float, Query(gt=0)] = 2.5,
@@ -451,6 +470,9 @@ async def parse_endpoint(
     from api import _load_dxf_to_tmp, _cleanup
 
     cleanup_jobs_antigos()
+    if _REUSA_DOC:
+        # Um job abandonado não deve manter outro documento durante o próximo parse.
+        _doc_em_memoria.clear()
     tmp_path = _load_dxf_to_tmp(file)
     job_id = uuid.uuid4().hex
     dxf_path = dxf_path_for_job(job_id)
@@ -479,7 +501,8 @@ async def parse_endpoint(
     "/tables/inventario-areas/{job_id}",
     summary="Candidatos espaciais de títulos, quadros e áreas do job",
 )
-async def inventory_areas_endpoint(job_id: str):
+@_serial_cpu_stage
+def inventory_areas_endpoint(job_id: str):
     """Expõe fontes e candidatos do DXF do job, sem inferir cobertura."""
     try:
         parsed = load_parsed_dwg(job_id)
@@ -498,7 +521,8 @@ async def inventory_areas_endpoint(job_id: str):
     "/tables/detect-regra",
     summary="Etapa 2 — tabelas de UM sistema/regra, a partir do job_id do /tables/parse",
 )
-async def detect_regra_endpoint(body: DetectRegraRequest):
+@_serial_cpu_stage
+def detect_regra_endpoint(body: DetectRegraRequest):
     """Chamado 1x por regra/sistema — cada chamada tem suas próprias
     keywords e seu próprio n, sem disputar orçamento de imagem com as
     outras regras."""
@@ -538,7 +562,8 @@ async def detect_regra_endpoint(body: DetectRegraRequest):
     "/tables/render-final",
     summary="Etapa 3 — renderiza e agrega os resultados de todas as regras (ZIP final)",
 )
-async def render_final_endpoint(body: RenderFinalRequest):
+@_serial_cpu_stage
+def render_final_endpoint(body: RenderFinalRequest):
     """Chamado 1x, depois que TODAS as chamadas de /tables/detect-regra
     dessa job terminaram. Recebe de volta o que cada uma respondeu
     (agrupado por regra) e devolve o ZIP com as imagens + manifest.

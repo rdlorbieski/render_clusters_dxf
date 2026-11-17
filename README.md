@@ -56,6 +56,12 @@ Variáveis de ambiente (arquivo `.env`, opcional):
 |----------|---------|-----------|
 | `UVICORN_WORKERS` | `1` | Número de workers do uvicorn |
 
+O cache ativado por `VISAO_REUSA_DOC=1` é local ao processo. Um worker permite
+reaproveitar o documento entre parse, inventário e render-final. O valor explícito
+de `UVICORN_WORKERS` prevalece sobre o default da imagem e do Compose.
+As etapas de tabelas rodam fora do loop HTTP e uma por vez em cada processo,
+para manter o atendimento HTTP livre durante o trabalho pesado.
+
 A porta é `8000` (exposta pelo `docker-compose.yml`).
 
 ---
