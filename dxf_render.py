@@ -43,6 +43,8 @@ from typing import Iterable, NamedTuple
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes as _MplAxes
 from matplotlib.figure import Figure as _MplFigure
+from matplotlib.lines import Line2D as _MplLine
+from matplotlib.patches import PathPatch as _MplPathPatch
 
 import ezdxf
 from ezdxf import bbox
@@ -65,15 +67,82 @@ def _no_fill_filter(entity) -> bool:
 
 
 class _FixedViewportAxes(_MplAxes):
-    """Evita recalcular limites quando o recorte define a janela explicitamente."""
+    """Reutiliza artistas estáticos entre recortes com janela explícita."""
 
     def _update_patch_limits(self, patch):
         # Os extremos das curvas são caros e não determinam a janela deste render.
-        pass
+        self._crop_bounds = None
 
     def _update_line_limits(self, line):
         # A janela vem de set_xlim/set_ylim, inclusive para linhas fora do recorte.
-        pass
+        self._crop_bounds = None
+
+    def _artist_crop_bounds(self, artist):
+        """Usa o casco dos pontos de controle; estilos desconhecidos ficam visíveis."""
+        import numpy as np
+
+        unknown = (float('nan'),) * 4 + (0.0,)
+        if (not artist.get_clip_on() or artist.get_path_effects()
+                or artist.get_agg_filter() is not None or artist.get_sketch_params() is not None):
+            return unknown
+        if type(artist) is _MplPathPatch:
+            if (not artist.get_fill() or artist.get_linewidth() != 0
+                    or artist.get_data_transform() is not self.transData
+                    or not artist.get_patch_transform().is_affine):
+                return unknown
+            vertices = artist.get_patch_transform().transform(artist.get_path().vertices)
+            padding = 0.0
+        elif type(artist) is _MplLine:
+            marker = artist.get_marker()
+            if (artist.get_transform() is not self.transData
+                    or not (marker is None or isinstance(marker, str) and marker in ('None', '', ' '))):
+                return unknown
+            vertices = artist.get_path().vertices
+            # Segmentos de dois pontos não têm junções que ampliem o traço.
+            if len(vertices) != 2:
+                return unknown
+            padding = 2 * artist.get_linewidth()
+        else:
+            return unknown
+        if (len(vertices) == 0 or not np.isfinite(vertices).all()
+                or not np.isfinite(padding) or padding < 0):
+            return unknown
+        lower = vertices.min(axis=0)
+        upper = vertices.max(axis=0)
+        return (lower[0], lower[1], upper[0], upper[1], padding)
+
+    def _children_in_crop(self, renderer):
+        import numpy as np
+
+        if not self.transData.is_affine:
+            return self._children
+        bounds = getattr(self, '_crop_bounds', None)
+        if bounds is None or len(bounds) != len(self._children):
+            # A geometria dos artistas é imutável durante o render deste grupo.
+            bounds = np.asarray([self._artist_crop_bounds(a) for a in self._children],
+                                dtype=float).reshape((-1, 5))
+            self._crop_bounds = bounds
+        self.apply_aspect()
+        xmin, xmax = sorted(self.get_xlim())
+        ymin, ymax = sorted(self.get_ylim())
+        if self.bbox.width <= 0 or self.bbox.height <= 0:
+            return self._children
+        units_per_pixel = max((xmax - xmin) / self.bbox.width,
+                              (ymax - ymin) / self.bbox.height)
+        # Folga em pixels protege antialiasing, snap e as pontas dos segmentos.
+        margin = (2 + renderer.points_to_pixels(1) * bounds[:, 4]) * units_per_pixel
+        outside = ((bounds[:, 2] < xmin - margin) | (bounds[:, 0] > xmax + margin)
+                   | (bounds[:, 3] < ymin - margin) | (bounds[:, 1] > ymax + margin))
+        return [self._children[index] for index in np.flatnonzero(~outside)]
+
+    def draw(self, renderer):
+        children = self._children
+        self._children = self._children_in_crop(renderer)
+        try:
+            return super().draw(renderer)
+        finally:
+            # O próximo recorte pode precisar dos artistas que este não exibe.
+            self._children = children
 
 
 # ═════════════════════════════════════════════════════════════════════════════
