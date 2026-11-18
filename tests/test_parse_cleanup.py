@@ -62,6 +62,23 @@ class ParseCleanupTest(unittest.TestCase):
             self.assertEqual(result["qualidade"], "alta")
             self.assertEqual(len(list(Path(folder).iterdir())), 2)
 
+    def test_new_parse_releases_abandoned_document_before_reading(self):
+        upload = UploadFile(filename="teste.dxf", file=io.BytesIO(b"dxf de teste"))
+        document = object()
+        parsed = ParsedDWG(qualidade="alta", motivo="teste", text_height=1, cell=1, gap_cells=1)
+
+        def read_without_previous_document(path):
+            self.assertEqual(router_module._doc_em_memoria, {})
+            return document, None
+
+        with TemporaryDirectory() as folder, patch("tempfile.tempdir", folder), \
+                patch.dict(router_module._doc_em_memoria, {'abandoned': object()}, clear=True), \
+                patch.object(router_module, '_REUSA_DOC', True), \
+                patch.object(router_module.recover, 'readfile', side_effect=read_without_previous_document), \
+                patch.object(router_module, 'parse_dwg', return_value=parsed):
+            result = asyncio.run(router_module.parse_endpoint(upload))
+            self.assertEqual(router_module._doc_em_memoria, {result['job_id']: document})
+
 
 if __name__ == "__main__":
     unittest.main()
