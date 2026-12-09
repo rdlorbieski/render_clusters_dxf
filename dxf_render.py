@@ -52,7 +52,7 @@ from ezdxf.addons.drawing import RenderContext, Frontend
 from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 from ezdxf.addons.drawing.config import (
     Configuration, BackgroundPolicy, ColorPolicy,
-    LineweightPolicy, TextPolicy, HatchPolicy,
+    LineweightPolicy, TextPolicy, HatchPolicy, ImagePolicy,
 )
 
 
@@ -727,6 +727,10 @@ def build_config(
         text_policy=TextPolicy.FILLING,
         hatch_policy=HatchPolicy.IGNORE,
         hatching_timeout=5.0,
+        # O raster referenciado pela IMAGE nunca acompanha o DWG, então o render já
+        # caía no desenho de imagem ausente. Tentar abri-lo só arrisca derrubar o job:
+        # nome vazio vira '.' e o IsADirectoryError escapa do ezdxf (500 de 04/12).
+        image_policy=ImagePolicy.MISSING,
         circle_approximation_count=128,
         max_flattening_distance=0.01,
     )
